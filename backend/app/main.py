@@ -6,7 +6,6 @@ from app.core.database import Base, engine
 
 settings = get_settings()
 
-# Create tables cleanly on startup (works seamlessly with SQLite & PostgreSQL)
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(

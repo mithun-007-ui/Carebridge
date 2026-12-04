@@ -37,11 +37,11 @@ export const DashboardPage: React.FC = () => {
 
   const { patient, care_plan, medications, reminders, appointments, warning_signs, extracted_info } = activeBundle;
 
-  const day1Reminders = reminders.filter((r) => r.day_number === 1);
-  const takenCount = day1Reminders.filter((r) => r.status === 'taken').length;
+  const day1Reminders = reminders.filter((reminder) => reminder.day_number === 1);
+  const takenCount = day1Reminders.filter((reminder) => reminder.status === 'taken').length;
   const progressPct = day1Reminders.length > 0 ? Math.round((takenCount / day1Reminders.length) * 100) : 0;
 
-  const medById = Object.fromEntries(medications.map((m) => [m.id, m]));
+  const medById = Object.fromEntries(medications.map((med) => [med.id, med]));
 
   const toggleTaken = async (remId: string, currentStatus: string) => {
     const next = currentStatus === 'taken' ? 'pending' : 'taken';
@@ -56,7 +56,6 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Patient Summary Header */}
       <div className="rounded-3xl bg-skycare-50 border border-skycare-200 p-5 sm:p-8 shadow-soft">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="space-y-2 min-w-0">
@@ -110,7 +109,6 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Responsive Quick Summary Stat Cards */}
         <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="bg-white rounded-2xl border border-skycare-200 p-3.5">
             <div className="text-xs font-bold text-slate-600">Prescribed Medicines</div>
@@ -132,7 +130,6 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Visual Recovery Checklist Progress */}
         <div className="mt-4 bg-white rounded-2xl border border-skycare-200 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-navy-900 mb-2">
             <span>Today’s Medicine Checklist Progress</span>
@@ -149,7 +146,6 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Ambiguity Alert Banner if unresolved */}
       {extracted_info.unresolved_ambiguities.length > 0 && !care_plan.ambiguities_acknowledged && (
         <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -173,7 +169,6 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Prominent Section: Today's Care Plan */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-2xl font-extrabold text-navy-900 flex items-center gap-2">
@@ -186,20 +181,20 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {SLOT_ORDER.filter((s) => s.key !== 'as_needed' || day1Reminders.some((r) => r.slot === 'as_needed')).map(
+          {SLOT_ORDER.filter((slot) => slot.key !== 'as_needed' || day1Reminders.some((r) => r.slot === 'as_needed')).map(
             (slotObj) => {
-              const slotRems = day1Reminders.filter((r) => r.slot === slotObj.key);
+              const slotReminders = day1Reminders.filter((reminder) => reminder.slot === slotObj.key);
               return (
                 <div key={slotObj.key} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-soft flex flex-col">
                   <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
                     <h3 className="font-extrabold text-navy-900 text-lg">{slotObj.label}</h3>
                     <Clock className="w-4 h-4 text-tealcare-600" />
                   </div>
-                  {slotRems.length === 0 ? (
+                  {slotReminders.length === 0 ? (
                     <p className="text-sm text-slate-500">No medicines listed for {slotObj.label.toLowerCase()}.</p>
                   ) : (
                     <div className="space-y-3">
-                      {slotRems.map((rem) => {
+                      {slotReminders.map((rem) => {
                         const med = medById[rem.medication_id];
                         if (!med) return null;
                         const isTaken = rem.status === 'taken';
@@ -243,7 +238,6 @@ export const DashboardPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Food, Activity, and Appointments */}
       <div className="grid lg:grid-cols-3 gap-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-3">
           <h3 className="flex items-center gap-2 text-lg font-extrabold text-navy-900">
@@ -297,7 +291,6 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Important Warnings Section */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-2xl font-extrabold text-navy-900 flex items-center gap-2">

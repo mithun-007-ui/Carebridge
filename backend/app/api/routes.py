@@ -69,58 +69,7 @@ def list_languages():
     return {"languages": [{"code": k, **v} for k, v in SUPPORTED_LANGUAGES.items()]}
 
 
-# ---------------- AUTHENTICATION ---------------- #
-
-@router.post("/auth/register")
-def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
-    existing = db.query(User).filter(User.email == payload.email.lower().strip()).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="An account with this email already exists.")
-    user = User(
-        email=payload.email.lower().strip(),
-        password_hash=hash_password(payload.password),
-        full_name=payload.full_name.strip(),
-        role=payload.role if payload.role in {"patient", "caregiver", "clinician"} else "patient",
-        preferred_language=payload.preferred_language if payload.preferred_language in SUPPORTED_LANGUAGES else "en",
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    token = create_access_token(user.id, user.email, user.role)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
-            "role": user.role,
-            "preferred_language": user.preferred_language,
-        },
-    }
-
-
-@router.post("/auth/login")
-def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == payload.email.lower().strip()).first()
-    if not user or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password.")
-    token = create_access_token(user.id, user.email, user.role)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "email": user.email,
-            "full_name": user.full_name,
-            "role": user.role,
-            "preferred_language": user.preferred_language,
-        },
-    }
-
-
-@router.get("/auth/me")
-def get_me(user: User = Depends(get_current_user_required)):
+def _serialize_user(user: User) -> dict:
     return {
         "id": user.id,
         "email": user.email,
@@ -130,7 +79,39 @@ def get_me(user: User = Depends(get_current_user_required)):
     }
 
 
-# ---------------- DEMO MODE ---------------- #
+@router.post("/auth/register")
+def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
+    normalized_email = payload.email.lower().strip()
+    existing = db.query(User).filter(User.email == normalized_email).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="An account with this email already exists.")
+    user = User(
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        full_name=payload.full_name.strip(),
+        role=payload.role if payload.role in {"patient", "caregiver", "clinician"} else "patient",
+        preferred_language=payload.preferred_language if payload.preferred_language in SUPPORTED_LANGUAGES else "en",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = create_access_token(user.id, user.email, user.role)
+    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+@router.post("/auth/login")
+def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == payload.email.lower().strip()).first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = create_access_token(user.id, user.email, user.role)
+    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
+
+
+@router.get("/auth/me")
+def get_me(user: User = Depends(get_current_user_required)):
+    return _serialize_user(user)
+
 
 @router.get("/demo/samples")
 def get_demo_samples():
@@ -162,35 +143,34 @@ async def load_demo_sample(
 
 
 def _authorize_care_plan_access(
-    cp: Optional[CarePlan],
+    care_plan: Optional[CarePlan],
     current_user: Optional[User],
     db: Session,
     caregiver_code: Optional[str] = None,
 ) -> CarePlan:
-    if not cp:
+    if not care_plan:
         raise HTTPException(status_code=404, detail="Care plan not found.")
-    if cp.is_demo:
-        return cp
-    # Private plan with an owning user requires owner match, linked caregiver, or valid caregiver access code
-    if cp.patient and cp.patient.user_id:
-        if current_user and current_user.id == cp.patient.user_id:
-            return cp
+    if care_plan.is_demo:
+        return care_plan
+    if care_plan.patient and care_plan.patient.user_id:
+        if current_user and current_user.id == care_plan.patient.user_id:
+            return care_plan
         if current_user:
-            linked_cg = (
+            linked_caregiver = (
                 db.query(Caregiver)
-                .filter(Caregiver.patient_id == cp.patient_id, Caregiver.user_id == current_user.id)
+                .filter(Caregiver.patient_id == care_plan.patient_id, Caregiver.user_id == current_user.id)
                 .first()
             )
-            if linked_cg:
-                return cp
+            if linked_caregiver:
+                return care_plan
         if caregiver_code:
-            code_cg = (
+            matching_caregiver = (
                 db.query(Caregiver)
-                .filter(Caregiver.patient_id == cp.patient_id, Caregiver.access_code == caregiver_code.strip())
+                .filter(Caregiver.patient_id == care_plan.patient_id, Caregiver.access_code == caregiver_code.strip())
                 .first()
             )
-            if code_cg:
-                return cp
+            if matching_caregiver:
+                return care_plan
         if not current_user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -200,10 +180,18 @@ def _authorize_care_plan_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to access this patient's care plan.",
         )
-    return cp
+    return care_plan
 
 
-# ---------------- DOCUMENT UPLOAD & PROCESSING ---------------- #
+def _get_authorized_care_plan(
+    db: Session,
+    plan_id: str,
+    current_user: Optional[User],
+    caregiver_code: Optional[str] = None,
+) -> CarePlan:
+    care_plan = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
+    return _authorize_care_plan_access(care_plan, current_user, db, caregiver_code)
+
 
 @router.post("/documents/upload")
 async def upload_discharge_document(
@@ -285,29 +273,26 @@ async def process_raw_text_demo(
     return bundle
 
 
-# ---------------- CARE PLANS & FIDELITY VERIFICATION ---------------- #
-
 @router.get("/care-plans")
 def list_care_plans(
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
-    query = db.query(CarePlan).order_by(CarePlan.created_at.desc())
-    plans = query.limit(20).all()
+    plans = db.query(CarePlan).order_by(CarePlan.created_at.desc()).limit(20).all()
     items = []
-    for cp in plans:
-        if not cp.is_demo and cp.patient.user_id and (not current_user or cp.patient.user_id != current_user.id):
+    for care_plan in plans:
+        if not care_plan.is_demo and care_plan.patient.user_id and (not current_user or care_plan.patient.user_id != current_user.id):
             continue
         items.append(
             {
-                "id": cp.id,
-                "title": cp.title,
-                "patient_name": cp.patient.full_name,
-                "condition": cp.patient.primary_condition,
-                "discharge_date": cp.patient.discharge_date,
-                "status": cp.status,
-                "is_demo": cp.is_demo,
-                "created_at": cp.created_at.isoformat() if cp.created_at else None,
+                "id": care_plan.id,
+                "title": care_plan.title,
+                "patient_name": care_plan.patient.full_name,
+                "condition": care_plan.patient.primary_condition,
+                "discharge_date": care_plan.patient.discharge_date,
+                "status": care_plan.status,
+                "is_demo": care_plan.is_demo,
+                "created_at": care_plan.created_at.isoformat() if care_plan.created_at else None,
             }
         )
     return {"care_plans": items}
@@ -320,8 +305,7 @@ def get_care_plan(
     current_user: Optional[User] = Depends(get_current_user_optional),
     x_caregiver_code: Optional[str] = Header(default=None),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db, x_caregiver_code)
+    _get_authorized_care_plan(db, plan_id, current_user, x_caregiver_code)
     return serialize_care_plan_bundle(db, plan_id)
 
 
@@ -331,20 +315,19 @@ def delete_care_plan(
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db)
-    if cp.is_demo:
+    care_plan = _get_authorized_care_plan(db, plan_id, current_user)
+    if care_plan.is_demo:
         raise HTTPException(status_code=400, detail="Built-in demo records cannot be deleted.")
-    doc = cp.document
-    if doc and doc.storage_path and os.path.isfile(doc.storage_path):
+    document = care_plan.document
+    if document and document.storage_path and os.path.isfile(document.storage_path):
         try:
-            os.remove(doc.storage_path)
+            os.remove(document.storage_path)
         except OSError:
             pass
-    patient = cp.patient
-    db.delete(cp)
-    if doc:
-        db.delete(doc)
+    patient = care_plan.patient
+    db.delete(care_plan)
+    if document:
+        db.delete(document)
     if patient:
         db.delete(patient)
     db.commit()
@@ -359,26 +342,23 @@ def acknowledge_ambiguities(
     current_user: Optional[User] = Depends(get_current_user_optional),
     x_caregiver_code: Optional[str] = Header(default=None),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db, x_caregiver_code)
-    latest_en = (
+    care_plan = _get_authorized_care_plan(db, plan_id, current_user, x_caregiver_code)
+    latest_english_report = (
         db.query(VerificationReport)
         .filter(VerificationReport.care_plan_id == plan_id, VerificationReport.language_code == "en")
         .order_by(VerificationReport.created_at.desc())
         .first()
     )
-    if latest_en and any(c.get("status") == "FAIL" for c in (latest_en.checks_json or [])):
+    if latest_english_report and any(check.get("status") == "FAIL" for check in (latest_english_report.checks_json or [])):
         raise HTTPException(
             status_code=400,
             detail="Cannot publish this care plan because one or more source fidelity checks FAILED.",
         )
-    cp.ambiguities_acknowledged = True
-    cp.status = "published"
+    care_plan.ambiguities_acknowledged = True
+    care_plan.status = "published"
     db.commit()
     return serialize_care_plan_bundle(db, plan_id)
 
-
-# ---------------- MULTILINGUAL TRANSLATION + FIDELITY ---------------- #
 
 @router.post("/care-plans/{plan_id}/translate")
 async def translate_plan_endpoint(
@@ -390,8 +370,7 @@ async def translate_plan_endpoint(
 ):
     if payload.language_code not in SUPPORTED_LANGUAGES:
         raise HTTPException(status_code=400, detail="Unsupported language code.")
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db, x_caregiver_code)
+    care_plan = _get_authorized_care_plan(db, plan_id, current_user, x_caregiver_code)
     bundle = serialize_care_plan_bundle(db, plan_id)
     english_input = {
         "summary_simple_english": bundle["care_plan"]["summary_simple_english"],
@@ -404,25 +383,25 @@ async def translate_plan_endpoint(
     translated = await translate_care_plan(english_input, payload.language_code)
     fidelity = verify_translation_fidelity(english_input, translated, payload.language_code)
 
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    translations = dict(cp.translations_json or {})
+    translations = dict(care_plan.translations_json or {})
     translations[payload.language_code] = {
         "plan": translated,
         "fidelity": fidelity,
     }
-    cp.translations_json = translations
+    care_plan.translations_json = translations
 
     if payload.language_code != "en":
-        vr = VerificationReport(
-            care_plan_id=cp.id,
-            language_code=payload.language_code,
-            overall_status=fidelity["overall_status"],
-            checks_json=fidelity["checks"],
-            discrepancies_json=fidelity["discrepancies"],
-            side_by_side_json=[],
-            disclaimer=fidelity["disclaimer"],
+        db.add(
+            VerificationReport(
+                care_plan_id=care_plan.id,
+                language_code=payload.language_code,
+                overall_status=fidelity["overall_status"],
+                checks_json=fidelity["checks"],
+                discrepancies_json=fidelity["discrepancies"],
+                side_by_side_json=[],
+                disclaimer=fidelity["disclaimer"],
+            )
         )
-        db.add(vr)
     db.commit()
 
     return {
@@ -432,8 +411,6 @@ async def translate_plan_endpoint(
         "fidelity": fidelity,
     }
 
-
-# ---------------- MEDICINE SCHEDULER ---------------- #
 
 @router.patch("/reminders/{reminder_id}")
 def update_reminder_status(
@@ -445,17 +422,17 @@ def update_reminder_status(
 ):
     if payload.status not in {"pending", "taken", "missed"}:
         raise HTTPException(status_code=400, detail="Status must be pending, taken, or missed.")
-    rem = db.query(MedicineReminder).filter(MedicineReminder.id == reminder_id).first()
-    if not rem:
+    reminder = db.query(MedicineReminder).filter(MedicineReminder.id == reminder_id).first()
+    if not reminder:
         raise HTTPException(status_code=404, detail="Reminder not found.")
-    _authorize_care_plan_access(rem.care_plan, current_user, db, x_caregiver_code)
-    rem.status = payload.status
-    rem.taken_at = datetime.now(timezone.utc) if payload.status == "taken" else None
+    _authorize_care_plan_access(reminder.care_plan, current_user, db, x_caregiver_code)
+    reminder.status = payload.status
+    reminder.taken_at = datetime.now(timezone.utc) if payload.status == "taken" else None
     db.commit()
     return {
-        "id": rem.id,
-        "status": rem.status,
-        "taken_at": rem.taken_at.isoformat() if rem.taken_at else None,
+        "id": reminder.id,
+        "status": reminder.status,
+        "taken_at": reminder.taken_at.isoformat() if reminder.taken_at else None,
         "safety_note": (
             "Missed dose recorded. Never double up or take a missed dose without checking with your healthcare professional."
             if payload.status == "missed"
@@ -472,27 +449,25 @@ def confirm_medication_clock_time(
     current_user: Optional[User] = Depends(get_current_user_optional),
     x_caregiver_code: Optional[str] = Header(default=None),
 ):
-    med = db.query(Medication).filter(Medication.id == medication_id).first()
-    if not med:
+    medication = db.query(Medication).filter(Medication.id == medication_id).first()
+    if not medication:
         raise HTTPException(status_code=404, detail="Medication not found.")
-    _authorize_care_plan_access(med.care_plan, current_user, db, x_caregiver_code)
-    times = dict(med.specific_clock_times_json or {})
+    _authorize_care_plan_access(medication.care_plan, current_user, db, x_caregiver_code)
+    times = dict(medication.specific_clock_times_json or {})
     times[payload.slot] = payload.clock_time
-    med.specific_clock_times_json = times
-    med.clock_time_source = "patient_confirmed"
+    medication.specific_clock_times_json = times
+    medication.clock_time_source = "patient_confirmed"
 
     reminders = (
         db.query(MedicineReminder)
         .filter(MedicineReminder.medication_id == medication_id, MedicineReminder.slot == payload.slot)
         .all()
     )
-    for r in reminders:
-        r.confirmed_clock_time = payload.clock_time
+    for reminder in reminders:
+        reminder.confirmed_clock_time = payload.clock_time
     db.commit()
-    return {"medication_id": medication_id, "specific_clock_times": times, "clock_time_source": med.clock_time_source}
+    return {"medication_id": medication_id, "specific_clock_times": times, "clock_time_source": medication.clock_time_source}
 
-
-# ---------------- VOICE ASSISTANT Q&A ---------------- #
 
 @router.post("/voice/ask")
 def voice_assistant_ask(
@@ -501,8 +476,7 @@ def voice_assistant_ask(
     current_user: Optional[User] = Depends(get_current_user_optional),
     x_caregiver_code: Optional[str] = Header(default=None),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == payload.care_plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db, x_caregiver_code)
+    _get_authorized_care_plan(db, payload.care_plan_id, current_user, x_caregiver_code)
     bundle = serialize_care_plan_bundle(db, payload.care_plan_id)
 
     qa_context = {
@@ -518,38 +492,34 @@ def voice_assistant_ask(
     return answer_patient_question(payload.question, qa_context, payload.language_code)
 
 
-# ---------------- FAMILY CARE MODE ---------------- #
-
 @router.post("/family/verify-access")
 def verify_family_access(
     payload: CaregiverVerifyRequest,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == payload.care_plan_id).first()
-    if not cp:
+    care_plan = db.query(CarePlan).filter(CarePlan.id == payload.care_plan_id).first()
+    if not care_plan:
         raise HTTPException(status_code=404, detail="Care plan not found.")
-    if cp.is_demo:
-        return {"authorized": True, "mode": "demo_simulated_patient", "bundle": serialize_care_plan_bundle(db, cp.id)}
+    if care_plan.is_demo:
+        return {"authorized": True, "mode": "demo_simulated_patient", "bundle": serialize_care_plan_bundle(db, care_plan.id)}
 
-    cg = (
+    caregiver = (
         db.query(Caregiver)
-        .filter(Caregiver.patient_id == cp.patient_id, Caregiver.access_code == payload.access_code.strip())
+        .filter(Caregiver.patient_id == care_plan.patient_id, Caregiver.access_code == payload.access_code.strip())
         .first()
     )
-    is_owner = bool(current_user and cp.patient.user_id and cp.patient.user_id == current_user.id)
-    is_linked_cg = bool(
+    is_owner = bool(current_user and care_plan.patient.user_id and care_plan.patient.user_id == current_user.id)
+    is_linked_caregiver = bool(
         current_user
         and db.query(Caregiver)
-        .filter(Caregiver.patient_id == cp.patient_id, Caregiver.user_id == current_user.id)
+        .filter(Caregiver.patient_id == care_plan.patient_id, Caregiver.user_id == current_user.id)
         .first()
     )
-    if not cg and not is_owner and not is_linked_cg:
+    if not caregiver and not is_owner and not is_linked_caregiver:
         raise HTTPException(status_code=403, detail="Invalid caregiver access code or insufficient permissions.")
-    return {"authorized": True, "mode": "authenticated_caregiver", "bundle": serialize_care_plan_bundle(db, cp.id)}
+    return {"authorized": True, "mode": "authenticated_caregiver", "bundle": serialize_care_plan_bundle(db, care_plan.id)}
 
-
-# ---------------- FRIDGE SHEET PDF GENERATOR ---------------- #
 
 @router.get("/care-plans/{plan_id}/fridge-sheet.pdf")
 def download_fridge_sheet_pdf(
@@ -558,8 +528,7 @@ def download_fridge_sheet_pdf(
     current_user: Optional[User] = Depends(get_current_user_optional),
     x_caregiver_code: Optional[str] = Header(default=None),
 ):
-    cp = db.query(CarePlan).filter(CarePlan.id == plan_id).first()
-    _authorize_care_plan_access(cp, current_user, db, x_caregiver_code)
+    _get_authorized_care_plan(db, plan_id, current_user, x_caregiver_code)
     bundle = serialize_care_plan_bundle(db, plan_id)
 
     pdf_bytes = generate_fridge_sheet_pdf(

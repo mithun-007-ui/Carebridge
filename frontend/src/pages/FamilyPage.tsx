@@ -125,7 +125,6 @@ export const FamilyPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Caregiver Overview Cards */}
       <div className="grid lg:grid-cols-2 gap-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-3">
           <h2 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">

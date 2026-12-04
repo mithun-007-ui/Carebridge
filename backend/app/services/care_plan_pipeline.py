@@ -1,7 +1,5 @@
-import os
 import secrets
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 from app.models.db_models import (
     Appointment,
@@ -18,6 +16,49 @@ from app.models.db_models import (
 from app.services.ai_extractor import extract_structured_care_data
 from app.services.fidelity_engine import run_medical_fidelity_check
 from app.services.timeline_builder import build_recovery_timeline
+
+
+def _persist_medications_and_reminders(
+    db: Session,
+    care_plan_id: str,
+    medications_data: List[Dict[str, Any]],
+) -> None:
+    for med_data in medications_data:
+        medication = Medication(
+            care_plan_id=care_plan_id,
+            name=med_data["name"],
+            dosage=med_data["dosage"],
+            frequency=med_data["frequency"],
+            duration=med_data["duration"],
+            duration_days=med_data.get("duration_days"),
+            food_instruction=med_data["food_instruction"],
+            slots_json=med_data.get("slots", []),
+            specific_clock_times_json=med_data.get("specific_clock_times", {}),
+            clock_time_source=med_data.get("clock_time_source", "not_specified"),
+            simple_explanation=med_data["simple_explanation"],
+            original_line=med_data["original_line"],
+            needs_confirmation=bool(med_data.get("needs_confirmation", False)),
+            confirmation_reason=med_data.get("confirmation_reason"),
+        )
+        db.add(medication)
+        db.flush()
+
+        # Generate Day 1..N schedule reminders capped at a 7-day tracker window
+        max_day = min(med_data.get("duration_days") or 3, 7)
+        slots = med_data.get("slots") or ["as_needed"]
+        clock_times = med_data.get("specific_clock_times") or {}
+        for day_num in range(1, max_day + 1):
+            for slot in slots:
+                db.add(
+                    MedicineReminder(
+                        medication_id=medication.id,
+                        care_plan_id=care_plan_id,
+                        day_number=day_num,
+                        slot=slot,
+                        confirmed_clock_time=clock_times.get(slot),
+                        status="pending",
+                    )
+                )
 
 
 async def process_discharge_summary_pipeline(
@@ -48,7 +89,7 @@ async def process_discharge_summary_pipeline(
     db.add(patient)
     db.flush()
 
-    doc = DischargeDocument(
+    document = DischargeDocument(
         patient_id=patient.id,
         uploaded_by=user_id,
         filename=filename,
@@ -58,35 +99,36 @@ async def process_discharge_summary_pipeline(
         extraction_method=extraction_method,
         is_demo=is_demo,
     )
-    db.add(doc)
+    db.add(document)
     db.flush()
 
-    extracted_row = ExtractedMedicalInformation(
-        document_id=doc.id,
-        patient_info_json=patient_info,
-        diagnosis=structured.get("diagnosis"),
-        procedures_json=structured.get("procedures", []),
-        allergies_json=structured.get("allergies", []),
-        dietary_instructions_json=structured.get("dietary_instructions", []),
-        activity_restrictions_json=structured.get("activity_restrictions", []),
-        unresolved_ambiguities_json=structured.get("unresolved_ambiguities", []),
-        raw_structured_json=structured,
-        ai_mode=structured.get("ai_mode", "source_grounded_deterministic"),
+    db.add(
+        ExtractedMedicalInformation(
+            document_id=document.id,
+            patient_info_json=patient_info,
+            diagnosis=structured.get("diagnosis"),
+            procedures_json=structured.get("procedures", []),
+            allergies_json=structured.get("allergies", []),
+            dietary_instructions_json=structured.get("dietary_instructions", []),
+            activity_restrictions_json=structured.get("activity_restrictions", []),
+            unresolved_ambiguities_json=structured.get("unresolved_ambiguities", []),
+            raw_structured_json=structured,
+            ai_mode=structured.get("ai_mode", "source_grounded_deterministic"),
+        )
     )
-    db.add(extracted_row)
 
-    meds_data = structured.get("medications", [])
+    medications_data = structured.get("medications", [])
     diet_data = structured.get("dietary_instructions", [])
-    act_data = structured.get("activity_restrictions", [])
-    appt_data = structured.get("appointments", [])
-    warn_data = structured.get("warning_signs", [])
+    activity_data = structured.get("activity_restrictions", [])
+    appointments_data = structured.get("appointments", [])
+    warnings_data = structured.get("warning_signs", [])
 
     timeline = build_recovery_timeline(
         discharge_date_str=patient_info.get("discharge_date") or "",
-        medications=meds_data,
+        medications=medications_data,
         dietary_instructions=diet_data,
-        activity_restrictions=act_data,
-        appointments=appt_data,
+        activity_restrictions=activity_data,
+        appointments=appointments_data,
     )
 
     fidelity_report = run_medical_fidelity_check(raw_text, structured)
@@ -94,7 +136,7 @@ async def process_discharge_summary_pipeline(
 
     care_plan = CarePlan(
         patient_id=patient.id,
-        document_id=doc.id,
+        document_id=document.id,
         title=title_override or f"{patient.full_name} — Recovery Care Plan",
         summary_simple_english=structured.get("summary_simple_english", ""),
         reading_level="Class 8 English",
@@ -107,106 +149,76 @@ async def process_discharge_summary_pipeline(
     db.add(care_plan)
     db.flush()
 
-    for m in meds_data:
-        med = Medication(
-            care_plan_id=care_plan.id,
-            name=m["name"],
-            dosage=m["dosage"],
-            frequency=m["frequency"],
-            duration=m["duration"],
-            duration_days=m.get("duration_days"),
-            food_instruction=m["food_instruction"],
-            slots_json=m.get("slots", []),
-            specific_clock_times_json=m.get("specific_clock_times", {}),
-            clock_time_source=m.get("clock_time_source", "not_specified"),
-            simple_explanation=m["simple_explanation"],
-            original_line=m["original_line"],
-            needs_confirmation=bool(m.get("needs_confirmation", False)),
-            confirmation_reason=m.get("confirmation_reason"),
+    _persist_medications_and_reminders(db, care_plan.id, medications_data)
+
+    for appt_data in appointments_data:
+        db.add(
+            Appointment(
+                care_plan_id=care_plan.id,
+                department_or_doctor=appt_data["department_or_doctor"],
+                appointment_date=appt_data["appointment_date"],
+                appointment_time=appt_data.get("appointment_time"),
+                location=appt_data.get("location"),
+                purpose=appt_data.get("purpose"),
+                original_line=appt_data["original_line"],
+                needs_confirmation=bool(appt_data.get("needs_confirmation", False)),
+            )
         )
-        db.add(med)
-        db.flush()
 
-        # Generate Day 1..N reminders (up to 7 days tracker)
-        max_day = min(m.get("duration_days") or 3, 7)
-        slots = m.get("slots") or ["as_needed"]
-        clock_times = m.get("specific_clock_times") or {}
-        for day_num in range(1, max_day + 1):
-            for slot in slots:
-                reminder = MedicineReminder(
-                    medication_id=med.id,
-                    care_plan_id=care_plan.id,
-                    day_number=day_num,
-                    slot=slot,
-                    confirmed_clock_time=clock_times.get(slot),
-                    status="pending",
-                )
-                db.add(reminder)
-
-    for a in appt_data:
-        appt = Appointment(
-            care_plan_id=care_plan.id,
-            department_or_doctor=a["department_or_doctor"],
-            appointment_date=a["appointment_date"],
-            appointment_time=a.get("appointment_time"),
-            location=a.get("location"),
-            purpose=a.get("purpose"),
-            original_line=a["original_line"],
-            needs_confirmation=bool(a.get("needs_confirmation", False)),
+    for warning_data in warnings_data:
+        db.add(
+            WarningSign(
+                care_plan_id=care_plan.id,
+                severity=warning_data["severity"],
+                title=warning_data["title"],
+                simple_instruction=warning_data["simple_instruction"],
+                original_line=warning_data["original_line"],
+                action_required=warning_data["action_required"],
+            )
         )
-        db.add(appt)
 
-    for w in warn_data:
-        ws = WarningSign(
+    db.add(
+        VerificationReport(
             care_plan_id=care_plan.id,
-            severity=w["severity"],
-            title=w["title"],
-            simple_instruction=w["simple_instruction"],
-            original_line=w["original_line"],
-            action_required=w["action_required"],
+            language_code="en",
+            overall_status=fidelity_report["overall_status"],
+            checks_json=fidelity_report["checks"],
+            discrepancies_json=fidelity_report["discrepancies"],
+            side_by_side_json=fidelity_report["side_by_side"],
+            disclaimer=fidelity_report["disclaimer"],
         )
-        db.add(ws)
-
-    ver_report = VerificationReport(
-        care_plan_id=care_plan.id,
-        language_code="en",
-        overall_status=fidelity_report["overall_status"],
-        checks_json=fidelity_report["checks"],
-        discrepancies_json=fidelity_report["discrepancies"],
-        side_by_side_json=fidelity_report["side_by_side"],
-        disclaimer=fidelity_report["disclaimer"],
     )
-    db.add(ver_report)
 
-    caregiver = Caregiver(
-        patient_id=patient.id,
-        user_id=user_id,
-        caregiver_name="Primary Family Caregiver",
-        relationship_label="Family Member",
-        access_code="CARE-2026" if is_demo else f"CARE-{secrets.randbelow(9000)+1000}",
-        can_acknowledge_schedule=True,
+    db.add(
+        Caregiver(
+            patient_id=patient.id,
+            user_id=user_id,
+            caregiver_name="Primary Family Caregiver",
+            relationship_label="Family Member",
+            access_code="CARE-2026" if is_demo else f"CARE-{secrets.randbelow(9000) + 1000}",
+            can_acknowledge_schedule=True,
+        )
     )
-    db.add(caregiver)
 
     db.commit()
     return serialize_care_plan_bundle(db, care_plan.id)
 
 
 def serialize_care_plan_bundle(db: Session, care_plan_id: str) -> Dict[str, Any]:
-    cp = db.query(CarePlan).filter(CarePlan.id == care_plan_id).first()
-    if not cp:
+    care_plan = db.query(CarePlan).filter(CarePlan.id == care_plan_id).first()
+    if not care_plan:
         raise ValueError("Care plan not found")
 
-    patient = cp.patient
-    doc = cp.document
-    extracted = doc.extracted_info
-    meds = db.query(Medication).filter(Medication.care_plan_id == cp.id).all()
-    reminders = db.query(MedicineReminder).filter(MedicineReminder.care_plan_id == cp.id).all()
-    appts = db.query(Appointment).filter(Appointment.care_plan_id == cp.id).all()
-    warnings = db.query(WarningSign).filter(WarningSign.care_plan_id == cp.id).all()
+    patient = care_plan.patient
+    document = care_plan.document
+    extracted = document.extracted_info
+    medications = db.query(Medication).filter(Medication.care_plan_id == care_plan.id).all()
+    reminders = db.query(MedicineReminder).filter(MedicineReminder.care_plan_id == care_plan.id).all()
+    appointments = db.query(Appointment).filter(Appointment.care_plan_id == care_plan.id).all()
+    warnings = db.query(WarningSign).filter(WarningSign.care_plan_id == care_plan.id).all()
     reports = (
         db.query(VerificationReport)
-        .filter(VerificationReport.care_plan_id == cp.id)
+        .filter(VerificationReport.care_plan_id == care_plan.id)
         .order_by(VerificationReport.created_at.desc())
         .all()
     )
@@ -214,16 +226,16 @@ def serialize_care_plan_bundle(db: Session, care_plan_id: str) -> Dict[str, Any]
 
     return {
         "care_plan": {
-            "id": cp.id,
-            "title": cp.title,
-            "summary_simple_english": cp.summary_simple_english,
-            "reading_level": cp.reading_level,
-            "status": cp.status,
-            "ambiguities_acknowledged": cp.ambiguities_acknowledged,
-            "translations": cp.translations_json or {},
-            "daily_timeline": cp.daily_timeline_json or [],
-            "is_demo": cp.is_demo,
-            "created_at": cp.created_at.isoformat() if cp.created_at else None,
+            "id": care_plan.id,
+            "title": care_plan.title,
+            "summary_simple_english": care_plan.summary_simple_english,
+            "reading_level": care_plan.reading_level,
+            "status": care_plan.status,
+            "ambiguities_acknowledged": care_plan.ambiguities_acknowledged,
+            "translations": care_plan.translations_json or {},
+            "daily_timeline": care_plan.daily_timeline_json or [],
+            "is_demo": care_plan.is_demo,
+            "created_at": care_plan.created_at.isoformat() if care_plan.created_at else None,
             "disclaimer": "CAREBRIDGE AI supports understanding of hospital discharge instructions and does not replace a healthcare professional.",
         },
         "patient": {
@@ -238,12 +250,12 @@ def serialize_care_plan_bundle(db: Session, care_plan_id: str) -> Dict[str, Any]
             "is_demo": patient.is_demo,
         },
         "document": {
-            "id": doc.id,
-            "filename": doc.filename,
-            "file_type": doc.file_type,
-            "extraction_method": doc.extraction_method,
-            "raw_text": doc.raw_text,
-            "is_demo": doc.is_demo,
+            "id": document.id,
+            "filename": document.filename,
+            "file_type": document.file_type,
+            "extraction_method": document.extraction_method,
+            "raw_text": document.raw_text,
+            "is_demo": document.is_demo,
         },
         "extracted_info": {
             "diagnosis": extracted.diagnosis if extracted else patient.primary_condition,
@@ -256,86 +268,85 @@ def serialize_care_plan_bundle(db: Session, care_plan_id: str) -> Dict[str, Any]
         },
         "medications": [
             {
-                "id": m.id,
-                "name": m.name,
-                "dosage": m.dosage,
-                "frequency": m.frequency,
-                "duration": m.duration,
-                "duration_days": m.duration_days,
-                "food_instruction": m.food_instruction,
-                "slots": m.slots_json or [],
-                "specific_clock_times": m.specific_clock_times_json or {},
-                "clock_time_source": m.clock_time_source,
-                "simple_explanation": m.simple_explanation,
-                "original_line": m.original_line,
-                "needs_confirmation": m.needs_confirmation,
-                "confirmation_reason": m.confirmation_reason,
+                "id": med.id,
+                "name": med.name,
+                "dosage": med.dosage,
+                "frequency": med.frequency,
+                "duration": med.duration,
+                "duration_days": med.duration_days,
+                "food_instruction": med.food_instruction,
+                "slots": med.slots_json or [],
+                "specific_clock_times": med.specific_clock_times_json or {},
+                "clock_time_source": med.clock_time_source,
+                "simple_explanation": med.simple_explanation,
+                "original_line": med.original_line,
+                "needs_confirmation": med.needs_confirmation,
+                "confirmation_reason": med.confirmation_reason,
             }
-            for m in meds
+            for med in medications
         ],
         "reminders": [
             {
-                "id": r.id,
-                "medication_id": r.medication_id,
-                "day_number": r.day_number,
-                "slot": r.slot,
-                "confirmed_clock_time": r.confirmed_clock_time,
-                "status": r.status,
-                "taken_at": r.taken_at.isoformat() if r.taken_at else None,
+                "id": reminder.id,
+                "medication_id": reminder.medication_id,
+                "day_number": reminder.day_number,
+                "slot": reminder.slot,
+                "confirmed_clock_time": reminder.confirmed_clock_time,
+                "status": reminder.status,
+                "taken_at": reminder.taken_at.isoformat() if reminder.taken_at else None,
             }
-            for r in reminders
+            for reminder in reminders
         ],
         "appointments": [
             {
-                "id": a.id,
-                "department_or_doctor": a.department_or_doctor,
-                "appointment_date": a.appointment_date,
-                "appointment_time": a.appointment_time,
-                "location": a.location,
-                "purpose": a.purpose,
-                "original_line": a.original_line,
-                "needs_confirmation": a.needs_confirmation,
+                "id": appt.id,
+                "department_or_doctor": appt.department_or_doctor,
+                "appointment_date": appt.appointment_date,
+                "appointment_time": appt.appointment_time,
+                "location": appt.location,
+                "purpose": appt.purpose,
+                "original_line": appt.original_line,
+                "needs_confirmation": appt.needs_confirmation,
             }
-            for a in appts
+            for appt in appointments
         ],
         "warning_signs": [
             {
-                "id": w.id,
-                "severity": w.severity,
-                "title": w.title,
-                "simple_instruction": w.simple_instruction,
-                "original_line": w.original_line,
-                "action_required": w.action_required,
+                "id": warning.id,
+                "severity": warning.severity,
+                "title": warning.title,
+                "simple_instruction": warning.simple_instruction,
+                "original_line": warning.original_line,
+                "action_required": warning.action_required,
             }
-            for w in warnings
+            for warning in warnings
         ],
         "verification_reports": [
             {
-                "id": vr.id,
-                "care_plan_id": vr.care_plan_id,
-                "language_code": vr.language_code,
-                "overall_status": vr.overall_status,
+                "id": report.id,
+                "care_plan_id": report.care_plan_id,
+                "language_code": report.language_code,
+                "overall_status": report.overall_status,
                 "has_unresolved_ambiguities": any(
-                    c.get("status") in {"FAIL", "UNVERIFIED"} for c in (vr.checks_json or [])
+                    check.get("status") in {"FAIL", "UNVERIFIED"} for check in (report.checks_json or [])
                 )
                 or bool(extracted.unresolved_ambiguities_json if extracted else False),
-                "checks": vr.checks_json or [],
-                "discrepancies": vr.discrepancies_json or [],
-                "side_by_side": vr.side_by_side_json or [],
-                "disclaimer": vr.disclaimer,
-                "created_at": vr.created_at.isoformat() if vr.created_at else None,
+                "checks": report.checks_json or [],
+                "discrepancies": report.discrepancies_json or [],
+                "side_by_side": report.side_by_side_json or [],
+                "disclaimer": report.disclaimer,
+                "created_at": report.created_at.isoformat() if report.created_at else None,
             }
-            for vr in reports
+            for report in reports
         ],
         "caregivers": [
             {
-                "id": c.id,
-                "caregiver_name": c.caregiver_name,
-                "relationship": c.relationship_label,
-                "access_code_hint": c.access_code if cp.is_demo else f"{c.access_code[:5]}****",
-                "access_code": c.access_code if cp.is_demo else None,
+                "id": caregiver.id,
+                "caregiver_name": caregiver.caregiver_name,
+                "relationship": caregiver.relationship_label,
+                "access_code_hint": caregiver.access_code if care_plan.is_demo else f"{caregiver.access_code[:5]}****",
+                "access_code": caregiver.access_code if care_plan.is_demo else None,
             }
-            for c in caregivers
+            for caregiver in caregivers
         ],
     }
-

@@ -6,88 +6,96 @@ function getAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   const token = localStorage.getItem('carebridge_token');
   if (token) headers.Authorization = `Bearer ${token}`;
-  const cgCode = sessionStorage.getItem('carebridge_caregiver_code');
-  if (cgCode) headers['X-Caregiver-Code'] = cgCode;
+  const caregiverCode = sessionStorage.getItem('carebridge_caregiver_code');
+  if (caregiverCode) headers['X-Caregiver-Code'] = caregiverCode;
   return headers;
 }
 
-async function handleResponse<T>(res: Response): Promise<T> {
-  if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.detail) msg = data.detail;
-    } catch {
-      // ignore json parse error
-    }
-    throw new Error(msg);
+async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const data = await response.json();
+    if (data?.detail) return data.detail;
+  } catch {
+    // Response body is not JSON; keep the status-based fallback message.
   }
-  return res.json();
+  return fallback;
+}
+
+async function handleResponse<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    const message = await parseErrorMessage(response, `Request failed (${response.status})`);
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}, includeAuth = true): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(includeAuth ? getAuthHeaders() : {}),
+    ...((init.headers as Record<string, string>) || {}),
+  };
+  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  return handleResponse<T>(response);
 }
 
 export const api = {
-  async health() {
-    const res = await fetch(`${API_BASE}/api/health`);
-    return handleResponse<{ status: string; app: string; tagline: string; llm_configured: boolean }>(res);
+  health() {
+    return requestJson<{ status: string; app: string; tagline: string; llm_configured: boolean }>(
+      '/api/health',
+      {},
+      false
+    );
   },
 
-  async register(payload: { email: string; password: string; full_name: string; role: string; preferred_language: string }) {
-    const res = await fetch(`${API_BASE}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return handleResponse<{ access_token: string; user: UserInfo }>(res);
+  register(payload: { email: string; password: string; full_name: string; role: string; preferred_language: string }) {
+    return requestJson<{ access_token: string; user: UserInfo }>(
+      '/api/auth/register',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      false
+    );
   },
 
-  async login(payload: { email: string; password: string }) {
-    const res = await fetch(`${API_BASE}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return handleResponse<{ access_token: string; user: UserInfo }>(res);
+  login(payload: { email: string; password: string }) {
+    return requestJson<{ access_token: string; user: UserInfo }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      false
+    );
   },
 
-  async getDemoSamples() {
-    const res = await fetch(`${API_BASE}/api/demo/samples`);
-    return handleResponse<{ samples: DemoSample[] }>(res);
+  getDemoSamples() {
+    return requestJson<{ samples: DemoSample[] }>('/api/demo/samples', {}, false);
   },
 
-  async loadDemoSample(sampleId: string) {
-    const res = await fetch(`${API_BASE}/api/demo/load/${sampleId}`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders() },
-    });
-    return handleResponse<CarePlanBundle>(res);
+  loadDemoSample(sampleId: string) {
+    return requestJson<CarePlanBundle>(`/api/demo/load/${sampleId}`, { method: 'POST' });
   },
 
-  async uploadDocument(file?: File | null, rawText?: string) {
+  uploadDocument(file?: File | null, rawText?: string) {
     const formData = new FormData();
     if (file) formData.append('file', file);
     if (rawText) formData.append('raw_text', rawText);
-    const res = await fetch(`${API_BASE}/api/documents/upload`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders() },
-      body: formData,
-    });
-    return handleResponse<CarePlanBundle>(res);
+    return requestJson<CarePlanBundle>('/api/documents/upload', { method: 'POST', body: formData });
   },
 
-  async processText(raw_text: string, is_demo = false) {
-    const res = await fetch(`${API_BASE}/api/documents/process-text`, {
+  processText(raw_text: string, is_demo = false) {
+    return requestJson<CarePlanBundle>('/api/documents/process-text', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ raw_text, is_demo }),
     });
-    return handleResponse<CarePlanBundle>(res);
   },
 
-  async listCarePlans() {
-    const res = await fetch(`${API_BASE}/api/care-plans`, {
-      headers: { ...getAuthHeaders() },
-    });
-    return handleResponse<{
+  listCarePlans() {
+    return requestJson<{
       care_plans: {
         id: string;
         title: string;
@@ -97,73 +105,70 @@ export const api = {
         status: string;
         is_demo: boolean;
       }[];
-    }>(res);
+    }>('/api/care-plans');
   },
 
-  async getCarePlan(planId: string) {
-    const res = await fetch(`${API_BASE}/api/care-plans/${planId}`, {
-      headers: { ...getAuthHeaders() },
-    });
-    return handleResponse<CarePlanBundle>(res);
+  getCarePlan(planId: string) {
+    return requestJson<CarePlanBundle>(`/api/care-plans/${planId}`);
   },
 
-  async acknowledgeAmbiguities(planId: string, acknowledgedBy: string) {
-    const res = await fetch(`${API_BASE}/api/care-plans/${planId}/acknowledge-ambiguities`, {
+  acknowledgeAmbiguities(planId: string, acknowledgedBy: string) {
+    return requestJson<CarePlanBundle>(`/api/care-plans/${planId}/acknowledge-ambiguities`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ acknowledged_by: acknowledgedBy }),
     });
-    return handleResponse<CarePlanBundle>(res);
   },
 
-  async translateCarePlan(planId: string, languageCode: LanguageCode) {
-    const res = await fetch(`${API_BASE}/api/care-plans/${planId}/translate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ language_code: languageCode }),
-    });
-    return handleResponse<{
+  translateCarePlan(planId: string, languageCode: LanguageCode) {
+    return requestJson<{
       care_plan_id: string;
       language_code: LanguageCode;
       translation: TranslatedPlanBundle['plan'];
       fidelity: TranslatedPlanBundle['fidelity'];
-    }>(res);
-  },
-
-  async updateReminderStatus(reminderId: string, status: 'pending' | 'taken' | 'missed') {
-    const res = await fetch(`${API_BASE}/api/reminders/${reminderId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ status }),
-    });
-    return handleResponse<{ id: string; status: string; taken_at: string | null; safety_note: string | null }>(res);
-  },
-
-  async confirmClockTime(medicationId: string, slot: string, clock_time: string) {
-    const res = await fetch(`${API_BASE}/api/medications/${medicationId}/confirm-time`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ slot, clock_time }),
-    });
-    return handleResponse<{ medication_id: string; specific_clock_times: Record<string, string>; clock_time_source: string }>(res);
-  },
-
-  async askVoiceAssistant(care_plan_id: string, question: string, language_code: LanguageCode) {
-    const res = await fetch(`${API_BASE}/api/voice/ask`, {
+    }>(`/api/care-plans/${planId}/translate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language_code: languageCode }),
+    });
+  },
+
+  updateReminderStatus(reminderId: string, status: 'pending' | 'taken' | 'missed') {
+    return requestJson<{ id: string; status: string; taken_at: string | null; safety_note: string | null }>(
+      `/api/reminders/${reminderId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      }
+    );
+  },
+
+  confirmClockTime(medicationId: string, slot: string, clock_time: string) {
+    return requestJson<{ medication_id: string; specific_clock_times: Record<string, string>; clock_time_source: string }>(
+      `/api/medications/${medicationId}/confirm-time`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot, clock_time }),
+      }
+    );
+  },
+
+  askVoiceAssistant(care_plan_id: string, question: string, language_code: LanguageCode) {
+    return requestJson<{ answer: string; grounded_sources: string[]; language_code: LanguageCode }>('/api/voice/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ care_plan_id, question, language_code }),
     });
-    return handleResponse<{ answer: string; grounded_sources: string[]; language_code: LanguageCode }>(res);
   },
 
-  async verifyFamilyAccess(care_plan_id: string, access_code: string) {
-    const res = await fetch(`${API_BASE}/api/family/verify-access`, {
+  verifyFamilyAccess(care_plan_id: string, access_code: string) {
+    return requestJson<{ authorized: boolean; mode: string; bundle: CarePlanBundle }>('/api/family/verify-access', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ care_plan_id, access_code }),
     });
-    return handleResponse<{ authorized: boolean; mode: string; bundle: CarePlanBundle }>(res);
   },
 
   getFridgeSheetPdfUrl(planId: string) {
@@ -171,29 +176,22 @@ export const api = {
   },
 
   async downloadFridgeSheetPdf(planId: string, patientName: string) {
-    const res = await fetch(`${API_BASE}/api/care-plans/${planId}/fridge-sheet.pdf`, {
+    const response = await fetch(`${API_BASE}/api/care-plans/${planId}/fridge-sheet.pdf`, {
       headers: { ...getAuthHeaders() },
     });
-    if (!res.ok) {
-      let msg = `Download failed (${res.status})`;
-      try {
-        const data = await res.json();
-        if (data?.detail) msg = data.detail;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
+    if (!response.ok) {
+      const message = await parseErrorMessage(response, `Download failed (${response.status})`);
+      throw new Error(message);
     }
-    const blob = await res.blob();
+    const blob = await response.blob();
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const link = document.createElement('a');
     const safeName = patientName.replace(/[^a-zA-Z0-9]+/g, '_') || 'patient';
-    a.href = url;
-    a.download = `CareBridge_Fridge_Sheet_${safeName}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    link.href = url;
+    link.download = `CareBridge_Fridge_Sheet_${safeName}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
     URL.revokeObjectURL(url);
   },
 };
-

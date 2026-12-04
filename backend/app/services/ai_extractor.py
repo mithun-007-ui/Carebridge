@@ -3,9 +3,11 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from app.core.config import get_settings
-from app.services.gemini_client import GeminiServiceError, gemini_generate_json
+from app.services.gemini_client import gemini_generate_json
 
 settings = get_settings()
+
+NEEDS_CONFIRMATION_MSG = "Needs confirmation from healthcare professional."
 
 ABBREVIATION_GLOSSARY = {
     "OD": "once a day",
@@ -49,24 +51,24 @@ MEDICAL_TERM_EXPLANATIONS = {
 
 
 def _infer_slots_from_frequency(freq_text: str) -> Tuple[List[str], str]:
-    f = freq_text.lower()
-    if any(k in f for k in ["sos", "prn", "when needed", "if needed", "if chest pain", "if constipated"]):
+    normalized = freq_text.lower()
+    if any(k in normalized for k in ["sos", "prn", "when needed", "if needed", "if chest pain", "if constipated"]):
         return ["as_needed"], "Only when needed (no fixed daily slot)"
-    if any(k in f for k in ["qid", "four times"]):
+    if any(k in normalized for k in ["qid", "four times"]):
         return ["morning", "afternoon", "evening", "night"], "4 times a day"
-    if any(k in f for k in ["tds", "tid", "three times"]):
+    if any(k in normalized for k in ["tds", "tid", "three times"]):
         return ["morning", "afternoon", "night"], "3 times a day"
-    if any(k in f for k in ["bd", "bid", "twice"]):
+    if any(k in normalized for k in ["bd", "bid", "twice"]):
         return ["morning", "night"], "Twice a day (Morning & Night)"
-    if any(k in f for k in ["hs", "bedtime", "at night"]):
+    if any(k in normalized for k in ["hs", "bedtime", "at night"]):
         return ["night"], "Once a day at bedtime"
-    if "morning" in f or "before breakfast" in f:
+    if "morning" in normalized or "before breakfast" in normalized:
         return ["morning"], "Once a day in the morning"
-    if "after lunch" in f or "afternoon" in f:
+    if "after lunch" in normalized or "afternoon" in normalized:
         return ["afternoon"], "Once a day in the afternoon"
-    if any(k in f for k in ["od", "once daily", "once a day"]):
+    if any(k in normalized for k in ["od", "once daily", "once a day"]):
         return ["morning"], "Once a day"
-    return [], "Needs confirmation from healthcare professional."
+    return [], NEEDS_CONFIRMATION_MSG
 
 
 def _extract_clock_times(line: str, slots: List[str]) -> Tuple[Dict[str, str], str]:
@@ -78,51 +80,72 @@ def _extract_clock_times(line: str, slots: List[str]) -> Tuple[Dict[str, str], s
 
 
 def _extract_duration_days(duration_text: str) -> Optional[int]:
-    d = duration_text.lower()
-    m_days = re.search(r"(\d+)\s*days?", d)
-    if m_days:
-        return int(m_days.group(1))
-    m_weeks = re.search(r"(\d+)\s*weeks?", d)
-    if m_weeks:
-        return int(m_weeks.group(1)) * 7
-    m_months = re.search(r"(\d+)\s*months?", d)
-    if m_months:
-        return int(m_months.group(1)) * 30
+    normalized = duration_text.lower()
+    days_match = re.search(r"(\d+)\s*days?", normalized)
+    if days_match:
+        return int(days_match.group(1))
+    weeks_match = re.search(r"(\d+)\s*weeks?", normalized)
+    if weeks_match:
+        return int(weeks_match.group(1)) * 7
+    months_match = re.search(r"(\d+)\s*months?", normalized)
+    if months_match:
+        return int(months_match.group(1)) * 30
     return None
 
 
 def _simplify_food_instruction(line: str) -> str:
-    l = line.lower()
-    if "before breakfast" in l:
+    lower_line = line.lower()
+    if "before breakfast" in lower_line:
         return "Take before breakfast (15 minutes before eating if written)."
-    if re.search(r"\bac\b", l) or "before food" in l or "before meal" in l:
+    if re.search(r"\bac\b", lower_line) or "before food" in lower_line or "before meal" in lower_line:
         return "Take before food."
-    if re.search(r"\bpc\b", l) or "after food" in l or "after lunch" in l or "after meal" in l:
-        if "after lunch" in l:
+    if re.search(r"\bpc\b", lower_line) or "after food" in lower_line or "after lunch" in lower_line or "after meal" in lower_line:
+        if "after lunch" in lower_line:
             return "Take after lunch."
         return "Take after food."
     return "Food timing not specified — confirm with your doctor or pharmacist if needed."
 
 
+def _has_max_dose_or_interval(text: str) -> bool:
+    return bool(
+        re.search(
+            r"(max(?:imum)?\s*\d+|not\s+more\s+than\s*\d+|up\s+to\s*\d+|every\s+\d+\s*(?:hrs?|hours?)|q\d+h)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _extract_duration_and_reasons(rest: str, clean: str, ambiguity_reasons: List[str]) -> str:
+    all_durations = [d.strip().lower() for d in re.findall(r"(\d+\s*(?:days?|weeks?|months?))", rest, re.IGNORECASE)]
+    dur_match = re.search(
+        r"(?:for\s+)?(\d+\s*(?:days?|weeks?|months?)|long-term[^;\)]*|ongoing[^;\)]*)",
+        rest,
+        re.IGNORECASE,
+    )
+    if len(set(all_durations)) > 1:
+        ambiguity_reasons.append(f"Conflicting durations ({', '.join(all_durations)}) found in discharge summary.")
+        return NEEDS_CONFIRMATION_MSG
+    if "not specified" in clean.lower() or "unclear" in clean.lower():
+        ambiguity_reasons.append("Treatment duration or repeat limit is not clearly specified in the discharge summary.")
+        return NEEDS_CONFIRMATION_MSG
+    if dur_match:
+        return dur_match.group(1).strip().rstrip(".")
+    ambiguity_reasons.append("Duration of medicine is missing in the discharge summary.")
+    return NEEDS_CONFIRMATION_MSG
+
+
 def _parse_medication_line(line: str) -> Dict[str, Any]:
     clean = re.sub(r"^\d+[\.\)]\s*", "", line.strip()).lstrip("-•* ").strip()
     parts = [p.strip() for p in re.split(r"\s+-\s+", clean, maxsplit=1)]
-    name_and_dose = parts[0] if parts else clean
+    med_name = parts[0] if parts else clean
     rest = parts[1] if len(parts) > 1 else clean
 
-    # Extract dosage (e.g., 500 mg, 10 units, 15 ml, 1500 mcg, 0.5 mg)
-    dose_match = re.search(r"(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|%))", name_and_dose, re.IGNORECASE)
-    if not dose_match:
-        dose_match = re.search(r"(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|%))", clean, re.IGNORECASE)
-
-    dosage = dose_match.group(1) if dose_match else "Needs confirmation from healthcare professional."
-    med_name = name_and_dose
-    if dose_match and dose_match.group(1) in name_and_dose:
-        # Keep full brand/generic name cleanly
-        med_name = name_and_dose
+    dose_pattern = r"(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|%))"
+    dose_match = re.search(dose_pattern, med_name, re.IGNORECASE) or re.search(dose_pattern, clean, re.IGNORECASE)
+    dosage = dose_match.group(1) if dose_match else NEEDS_CONFIRMATION_MSG
 
     ambiguity_reasons: List[str] = []
-    # Detect ambiguous medical abbreviations (e.g., q.d., qod, as directed, ut dict, ambiguous 'u', 'BD/TDS', '?')
     if re.search(r"\b(?:q\.?d\.?|q\.?o\.?d\.?|ut\s+dict|as\s+directed)\b", clean, re.IGNORECASE) or "?" in clean:
         ambiguity_reasons.append("Ambiguous medical abbreviation or unclear dosing instruction detected.")
     if re.search(r"\b\d+\s*u\b", clean, re.IGNORECASE):
@@ -134,41 +157,15 @@ def _parse_medication_line(line: str) -> Dict[str, Any]:
             re.IGNORECASE,
         ):
             ambiguity_reasons.append("As-needed (SOS/PRN) trigger symptom is not specified.")
-        has_max_or_interval = bool(
-            re.search(
-                r"(max(?:imum)?\s*\d+|not\s+more\s+than\s*\d+|up\s+to\s*\d+|every\s+\d+\s*(?:hrs?|hours?)|q\d+h)",
-                clean,
-                re.IGNORECASE,
-            )
-        )
-        if not has_max_or_interval:
+        if not _has_max_dose_or_interval(clean):
             ambiguity_reasons.append(
                 "Maximum daily dose and repeat interval require healthcare professional confirmation."
             )
 
-    # Extract duration (and detect conflicting durations in the same line)
-    all_durations = [d.strip().lower() for d in re.findall(r"(\d+\s*(?:days?|weeks?|months?))", rest, re.IGNORECASE)]
-    dur_match = re.search(
-        r"(?:for\s+)?(\d+\s*(?:days?|weeks?|months?)|long-term[^;\)]*|ongoing[^;\)]*)",
-        rest,
-        re.IGNORECASE,
-    )
-    if len(set(all_durations)) > 1:
-        duration = "Needs confirmation from healthcare professional."
-        ambiguity_reasons.append(f"Conflicting durations ({', '.join(all_durations)}) found in discharge summary.")
-    elif "not specified" in clean.lower() or "unclear" in clean.lower():
-        duration = "Needs confirmation from healthcare professional."
-        ambiguity_reasons.append("Treatment duration or repeat limit is not clearly specified in the discharge summary.")
-    elif dur_match:
-        duration = dur_match.group(1).strip().rstrip(".")
-    else:
-        duration = "Needs confirmation from healthcare professional."
-        ambiguity_reasons.append("Duration of medicine is missing in the discharge summary.")
-
-    if dosage == "Needs confirmation from healthcare professional.":
+    duration = _extract_duration_and_reasons(rest, clean, ambiguity_reasons)
+    if dosage == NEEDS_CONFIRMATION_MSG:
         ambiguity_reasons.append("Medicine dosage is missing or unclear.")
 
-    # Extract frequency phrase
     code_match = re.search(r"\b(OD|BD|BID|TDS|TID|QID|HS|SOS|PRN)\b", rest, re.IGNORECASE)
     freq_match = re.search(
         r"\(([^)]*(?:daily|day|bedtime|morning|lunch|constipated|chest pain|needed)[^)]*)\)",
@@ -185,7 +182,7 @@ def _parse_medication_line(line: str) -> Dict[str, Any]:
         code = code_match.group(1).upper()
         frequency = f"{code} ({ABBREVIATION_GLOSSARY.get(code, code)})"
     else:
-        frequency = "Needs confirmation from healthcare professional."
+        frequency = NEEDS_CONFIRMATION_MSG
         ambiguity_reasons.append("How often to take this medicine is unclear.")
 
     slots, slot_human = _infer_slots_from_frequency(f"{rest} {frequency}")
@@ -195,26 +192,13 @@ def _parse_medication_line(line: str) -> Dict[str, Any]:
     specific_clock_times, clock_source = _extract_clock_times(clean, slots)
     food_instruction = _simplify_food_instruction(clean)
 
-    # Plain Class-8 English explanation
-    form_word = "medicine"
-    if clean.lower().startswith("tab"):
-        form_word = "tablet"
-    elif clean.lower().startswith("cap"):
-        form_word = "capsule"
-    elif clean.lower().startswith("inj"):
-        form_word = "injection"
-    elif clean.lower().startswith("syp"):
-        form_word = "syrup"
-
     if ambiguity_reasons:
-        simple_expl = (
+        simple_explanation = (
             f"Take {med_name} as written ({slot_human}). {food_instruction} "
-            f"Important: {' '.join(ambiguity_reasons)} Needs confirmation from healthcare professional."
+            f"Important: {' '.join(ambiguity_reasons)} {NEEDS_CONFIRMATION_MSG}"
         )
     else:
-        simple_expl = (
-            f"Take {med_name} ({dosage}) {slot_human.lower()} for {duration}. {food_instruction}"
-        )
+        simple_explanation = f"Take {med_name} ({dosage}) {slot_human.lower()} for {duration}. {food_instruction}"
 
     return {
         "name": med_name,
@@ -226,7 +210,7 @@ def _parse_medication_line(line: str) -> Dict[str, Any]:
         "slots": slots,
         "specific_clock_times": specific_clock_times,
         "clock_time_source": clock_source,
-        "simple_explanation": simple_expl,
+        "simple_explanation": simple_explanation,
         "original_line": clean,
         "needs_confirmation": len(ambiguity_reasons) > 0,
         "confirmation_reason": " ".join(ambiguity_reasons) if ambiguity_reasons else None,
@@ -244,111 +228,102 @@ def _apply_cross_document_safety_checks(
     unresolved_ambiguities: List[Dict[str, str]],
     raw_text: str,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
-    """
-    Detect cross-document duration conflicts (e.g. 5 days in medicine table vs 7 days in note),
-    missing SOS max daily dose/repeat intervals, and sync LLM ambiguities onto medications.
-    Never resolves conflicts automatically.
-    """
-    ambigs = [dict(a) for a in (unresolved_ambiguities or [])]
-    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    """Scan across the full document for duration conflicts, missing SOS limits, and LLM-flagged ambiguities."""
+    ambiguities = [dict(item) for item in (unresolved_ambiguities or [])]
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
 
-    for m in medications:
-        token = _core_drug_token_extractor(m.get("name", ""))
+    for medication in medications:
+        token = _core_drug_token_extractor(medication.get("name", ""))
         reasons: List[str] = []
-        if m.get("confirmation_reason"):
-            reasons.append(m["confirmation_reason"])
+        if medication.get("confirmation_reason"):
+            reasons.append(medication["confirmation_reason"])
 
-        # 1. Cross-document duration conflict scan across ALL lines mentioning this drug
+        # Flag conflicting durations across separate sections (e.g., table vs. footer note)
         if token and len(token) >= 3:
-            matching_lines = [ln for ln in lines if token in ln.lower()]
+            matching_lines = [line for line in lines if token in line.lower()]
             found_durations: List[str] = []
-            for ln in matching_lines:
-                for d in re.findall(r"(\d+\s*(?:days?|weeks?|months?))", ln, re.IGNORECASE):
-                    norm_d = re.sub(r"\s+", " ", d.strip().lower())
-                    if norm_d not in found_durations:
-                        found_durations.append(norm_d)
+            for line in matching_lines:
+                for duration_str in re.findall(r"(\d+\s*(?:days?|weeks?|months?))", line, re.IGNORECASE):
+                    normalized = re.sub(r"\s+", " ", duration_str.strip().lower())
+                    if normalized not in found_durations:
+                        found_durations.append(normalized)
 
             if len(found_durations) > 1:
                 conflict_msg = (
-                    f"Duration requires healthcare professional confirmation. "
+                    "Duration requires healthcare professional confirmation. "
                     f"The original document contains conflicting instructions: {' and '.join(found_durations)}. "
-                    f"Do not assume either duration is correct."
+                    "Do not assume either duration is correct."
                 )
-                m["duration"] = "Needs confirmation from healthcare professional."
-                m["duration_days"] = None
-                m["needs_confirmation"] = True
+                medication["duration"] = NEEDS_CONFIRMATION_MSG
+                medication["duration_days"] = None
+                medication["needs_confirmation"] = True
                 if conflict_msg not in " ".join(reasons):
                     reasons.append(conflict_msg)
-                if not any(token in (a.get("item_name", "").lower()) and "conflict" in (a.get("issue", "").lower()) for a in ambigs):
-                    ambigs.append(
+                already_flagged = any(
+                    token in a.get("item_name", "").lower() and "conflict" in a.get("issue", "").lower()
+                    for a in ambiguities
+                )
+                if not already_flagged:
+                    ambiguities.append(
                         {
                             "field": "medication",
-                            "item_name": m["name"],
+                            "item_name": medication["name"],
                             "issue": conflict_msg,
-                            "recommendation": "Needs confirmation from healthcare professional.",
+                            "recommendation": NEEDS_CONFIRMATION_MSG,
                         }
                     )
 
-        # 2. SOS / PRN missing max daily dose or repeat interval check
-        freq_and_orig = f"{m.get('frequency', '')} {m.get('original_line', '')}".lower()
+        # Verify SOS/PRN instructions state a max daily dose or repeat interval
+        freq_and_orig = f"{medication.get('frequency', '')} {medication.get('original_line', '')}".lower()
         if re.search(r"\b(?:sos|prn)\b|when needed|as needed", freq_and_orig):
             matching_text = " ".join(
-                [m.get("original_line", "")]
-                + ([ln for ln in lines if token and len(token) >= 3 and token in ln.lower()])
+                [medication.get("original_line", "")]
+                + ([line for line in lines if token and len(token) >= 3 and token in line.lower()])
             )
-            has_max_or_interval = bool(
-                re.search(
-                    r"(max(?:imum)?\s*\d+|not\s+more\s+than\s*\d+|up\s+to\s*\d+|every\s+\d+\s*(?:hrs?|hours?)|q\d+h)",
-                    matching_text,
-                    re.IGNORECASE,
-                )
-            )
-            if not has_max_or_interval:
+            if not _has_max_dose_or_interval(matching_text):
                 sos_msg = "Maximum daily dose and repeat interval require healthcare professional confirmation."
-                m["needs_confirmation"] = True
+                medication["needs_confirmation"] = True
                 if sos_msg not in " ".join(reasons):
                     reasons.append(sos_msg)
-                if not any(token in (a.get("item_name", "").lower()) and ("sos" in a.get("issue", "").lower() or "maximum" in a.get("issue", "").lower()) for a in ambigs):
-                    ambigs.append(
+                already_flagged = any(
+                    token in a.get("item_name", "").lower()
+                    and ("sos" in a.get("issue", "").lower() or "maximum" in a.get("issue", "").lower())
+                    for a in ambiguities
+                )
+                if not already_flagged:
+                    ambiguities.append(
                         {
                             "field": "medication",
-                            "item_name": m["name"],
+                            "item_name": medication["name"],
                             "issue": f"SOS/as-needed medicine lacks maximum daily dose or repeat interval. {sos_msg}",
-                            "recommendation": "Needs confirmation from healthcare professional.",
+                            "recommendation": NEEDS_CONFIRMATION_MSG,
                         }
                     )
 
-        # 3. Propagate any LLM-flagged ambiguity for this medication
-        for a in ambigs:
-            if token and len(token) >= 3 and token in (a.get("item_name", "").lower()):
-                issue_txt = a.get("issue", "")
-                m["needs_confirmation"] = True
-                if issue_txt and issue_txt not in " ".join(reasons):
-                    reasons.append(issue_txt)
-                if "conflict" in issue_txt.lower() or "duration" in issue_txt.lower():
-                    if "Needs confirmation" not in str(m.get("duration", "")):
-                        m["duration"] = "Needs confirmation from healthcare professional."
-                        m["duration_days"] = None
+        for ambiguity in ambiguities:
+            if token and len(token) >= 3 and token in ambiguity.get("item_name", "").lower():
+                issue_text = ambiguity.get("issue", "")
+                medication["needs_confirmation"] = True
+                if issue_text and issue_text not in " ".join(reasons):
+                    reasons.append(issue_text)
+                if "conflict" in issue_text.lower() or "duration" in issue_text.lower():
+                    if "Needs confirmation" not in str(medication.get("duration", "")):
+                        medication["duration"] = NEEDS_CONFIRMATION_MSG
+                        medication["duration_days"] = None
 
         if reasons:
-            m["confirmation_reason"] = " ".join(reasons)
-            m["needs_confirmation"] = True
+            medication["confirmation_reason"] = " ".join(reasons)
+            medication["needs_confirmation"] = True
 
-    return medications, ambigs
+    return medications, ambiguities
 
 
-def deterministic_extract(raw_text: str) -> Dict[str, Any]:
-    """
-    Source-grounded deterministic medical parser.
-    Works 100% offline without external LLM keys while obeying all safety rules.
-    """
-    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
-
+def _parse_patient_metadata(lines: List[str]) -> Dict[str, Any]:
     def find_field(prefixes: List[str]) -> Optional[str]:
-        for ln in lines:
-            for p in prefixes:
-                if ln.lower().startswith(p.lower()):
-                    return ln.split(":", 1)[1].strip() if ":" in ln else ln
+        for line in lines:
+            for prefix in prefixes:
+                if line.lower().startswith(prefix.lower()):
+                    return line.split(":", 1)[1].strip() if ":" in line else line
         return None
 
     patient_name = find_field(["Patient Name:", "Name:"]) or "Patient (Name not specified in document)"
@@ -356,330 +331,354 @@ def deterministic_extract(raw_text: str) -> Dict[str, Any]:
     age = None
     gender = None
     if age_gender:
-        age_m = re.search(r"(\d{1,3})", age_gender)
-        if age_m:
-            age = int(age_m.group(1))
+        age_match = re.search(r"(\d{1,3})", age_gender)
+        if age_match:
+            age = int(age_match.group(1))
         if "female" in age_gender.lower():
             gender = "Female"
         elif "male" in age_gender.lower():
             gender = "Male"
 
-    discharge_date = find_field(["Discharge Date:", "Date of Discharge:"]) or "Not specified"
-    hospital_name = find_field(["Hospital:", "Hospital Name:"])
-    hospital_contact = find_field(["Hospital Contact:", "Contact:", "Helpline:"])
-    diagnosis = find_field(["Primary Diagnosis:", "Diagnosis:"]) or "Needs confirmation from healthcare professional."
     procedures_raw = find_field(["Procedures Performed:", "Procedures:", "Surgery:"])
-    procedures = [p.strip() for p in procedures_raw.split(",")] if procedures_raw else []
     allergies_raw = find_field(["Allergies:", "Drug Allergies:"])
-    allergies = [allergies_raw] if allergies_raw else []
-
-    # Section scanner
-    section = None
-    med_lines: List[str] = []
-    diet_lines: List[str] = []
-    activity_lines: List[str] = []
-    warning_lines: List[str] = []
-    followup_lines: List[str] = []
-
-    for ln in lines:
-        low = ln.lower()
-        if any(h in low for h in ["discharge medications", "medications:", "prescribed medicines", "rx:"]):
-            section = "meds"
-            continue
-        elif any(h in low for h in ["dietary instructions", "diet:", "food instructions"]):
-            section = "diet"
-            continue
-        elif any(h in low for h in ["activity restrictions", "activity:", "lifestyle instructions"]):
-            section = "activity"
-            continue
-        elif any(h in low for h in ["warning signs", "red flags", "emergency instructions"]):
-            section = "warnings"
-            continue
-        elif any(h in low for h in ["follow-up appointment", "follow up:", "next visit"]):
-            section = "followup"
-            continue
-        elif any(
-            low.startswith(p)
-            for p in ["additional note", "note:", "notes:", "clinical note", "discharge advice", "special instruction"]
-        ):
-            section = "notes"
-            continue
-
-        if section == "meds":
-            med_lines.append(ln)
-        elif section == "diet":
-            diet_lines.append(ln.lstrip("-•* ").strip())
-        elif section == "activity":
-            activity_lines.append(ln.lstrip("-•* ").strip())
-        elif section == "warnings":
-            warning_lines.append(ln.lstrip("-•* ").strip())
-        elif section == "followup":
-            followup_lines.append(ln.lstrip("-•* ").strip())
-
-    # Fallback medication detection if headers weren't explicit
-    if not med_lines:
-        for ln in lines:
-            if re.search(r"\b(Tab\.|Cap\.|Inj\.|Syp\.|mg|mcg|ml|units?)\b", ln, re.IGNORECASE) and any(
-                c in ln.upper() for c in ["OD", "BD", "TDS", "QID", "HS", "SOS", "DAILY", "TWICE"]
-            ):
-                med_lines.append(ln)
-
-    medications = [_parse_medication_line(ln) for ln in med_lines]
-
-    ambiguities: List[Dict[str, str]] = []
-    medications, ambiguities = _apply_cross_document_safety_checks(medications, ambiguities, raw_text)
-    for m in medications:
-        if m["needs_confirmation"] and not any(
-            m["name"] == a.get("item_name") for a in ambiguities
-        ):
-            ambiguities.append(
-                {
-                    "field": "medication",
-                    "item_name": m["name"],
-                    "issue": m["confirmation_reason"] or "Incomplete medicine instruction.",
-                    "recommendation": "Needs confirmation from healthcare professional.",
-                }
-            )
-
-    if diagnosis == "Needs confirmation from healthcare professional.":
-        ambiguities.append(
-            {
-                "field": "diagnosis",
-                "item_name": "Primary Diagnosis",
-                "issue": "Diagnosis was not clearly identified in the uploaded document.",
-                "recommendation": "Needs confirmation from healthcare professional.",
-            }
-        )
-
-    warning_signs: List[Dict[str, str]] = []
-    for w in warning_lines:
-        severity = "BLUE"
-        action = "Follow this instruction and share updates at your next clinic visit."
-        clean_w = w
-        if w.upper().startswith("[RED"):
-            severity = "RED"
-            action = "Seek immediate emergency medical care."
-            clean_w = re.sub(r"^\[RED[^\]]*\]\s*", "", w, flags=re.IGNORECASE)
-        elif w.upper().startswith("[ORANGE"):
-            severity = "ORANGE"
-            action = "Contact your doctor or hospital clinic promptly."
-            clean_w = re.sub(r"^\[ORANGE[^\]]*\]\s*", "", w, flags=re.IGNORECASE)
-        elif w.upper().startswith("[BLUE"):
-            severity = "BLUE"
-            action = "General follow-up care instruction."
-            clean_w = re.sub(r"^\[BLUE[^\]]*\]\s*", "", w, flags=re.IGNORECASE)
-        else:
-            low_w = w.lower()
-            if any(k in low_w for k in ["chest pain", "emergency", "immediately", "fainting", "shortness of breath", "bleeding", "101", "below 70", "above 300", "yellowing"]):
-                severity = "RED"
-                action = "Seek immediate emergency medical care."
-            elif any(k in low_w for k in ["redness", "swelling", "pus", "fever", "bruising", "24 hours", "promptly"]):
-                severity = "ORANGE"
-                action = "Contact your healthcare professional promptly."
-
-        if ":" in clean_w:
-            title_part, inst_part = clean_w.split(":", 1)
-            title = title_part.strip()
-            simple_inst = inst_part.strip()
-        else:
-            title = clean_w[:80]
-            simple_inst = clean_w
-
-        warning_signs.append(
-            {
-                "severity": severity,
-                "title": title,
-                "simple_instruction": simple_inst,
-                "original_line": w,
-                "action_required": action,
-            }
-        )
-
-    appointments: List[Dict[str, Any]] = []
-    for f_line in followup_lines:
-        date_m = re.search(r"(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", f_line)
-        time_m = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM|am|pm))", f_line)
-        purpose_m = re.search(r"Purpose:\s*(.+)$", f_line, re.IGNORECASE)
-        dept_part = f_line.split(" on ")[0].strip() if " on " in f_line else f_line
-        location = None
-        if "," in f_line:
-            after_time = f_line.split(",", 1)[1]
-            location = after_time.split("Purpose:")[0].strip().rstrip(".")
-        appt_date = date_m.group(1) if date_m else "Needs confirmation from healthcare professional."
-        appointments.append(
-            {
-                "department_or_doctor": dept_part,
-                "appointment_date": appt_date,
-                "appointment_time": time_m.group(1).upper() if time_m else None,
-                "location": location,
-                "purpose": purpose_m.group(1).strip() if purpose_m else None,
-                "original_line": f_line,
-                "needs_confirmation": date_m is None,
-            }
-        )
-        if date_m is None:
-            ambiguities.append(
-                {
-                    "field": "appointment",
-                    "item_name": dept_part,
-                    "issue": "Exact follow-up appointment date is missing.",
-                    "recommendation": "Needs confirmation from healthcare professional.",
-                }
-            )
-
-    # Simplify diagnosis terminology for Class 8 English summary
-    diag_notes = []
-    low_diag = diagnosis.lower()
-    for term, plain in MEDICAL_TERM_EXPLANATIONS.items():
-        if term in low_diag:
-            diag_notes.append(f"{term.title()}: {plain}")
-
-    summary_lines = [
-        f"You were discharged on {discharge_date} after care for {diagnosis}.",
-    ]
-    if diag_notes:
-        summary_lines.append("In simple words: " + " ".join(diag_notes))
-    summary_lines.append(
-        f"Your discharge summary lists {len(medications)} medicine(s), "
-        f"{len(warning_signs)} warning or follow-up sign(s), and {len(appointments)} follow-up visit(s)."
-    )
-    if ambiguities:
-        summary_lines.append(
-            f"Please note: {len(ambiguities)} item(s) need confirmation from your healthcare professional before finalizing your plan."
-        )
 
     return {
         "patient_info": {
             "full_name": patient_name,
             "age": age,
             "gender": gender,
-            "discharge_date": discharge_date,
-            "hospital_name": hospital_name,
-            "hospital_contact": hospital_contact,
+            "discharge_date": find_field(["Discharge Date:", "Date of Discharge:"]) or "Not specified",
+            "hospital_name": find_field(["Hospital:", "Hospital Name:"]),
+            "hospital_contact": find_field(["Hospital Contact:", "Contact:", "Helpline:"]),
         },
+        "diagnosis": find_field(["Primary Diagnosis:", "Diagnosis:"]) or NEEDS_CONFIRMATION_MSG,
+        "procedures": [p.strip() for p in procedures_raw.split(",")] if procedures_raw else [],
+        "allergies": [allergies_raw] if allergies_raw else [],
+    }
+
+
+def _split_document_sections(lines: List[str]) -> Dict[str, List[str]]:
+    sections: Dict[str, List[str]] = {
+        "meds": [],
+        "diet": [],
+        "activity": [],
+        "warnings": [],
+        "followup": [],
+    }
+    current_section: Optional[str] = None
+
+    for line in lines:
+        low = line.lower()
+        if any(h in low for h in ["discharge medications", "medications:", "prescribed medicines", "rx:"]):
+            current_section = "meds"
+            continue
+        if any(h in low for h in ["dietary instructions", "diet:", "food instructions"]):
+            current_section = "diet"
+            continue
+        if any(h in low for h in ["activity restrictions", "activity:", "lifestyle instructions"]):
+            current_section = "activity"
+            continue
+        if any(h in low for h in ["warning signs", "red flags", "emergency instructions"]):
+            current_section = "warnings"
+            continue
+        if any(h in low for h in ["follow-up appointment", "follow up:", "next visit"]):
+            current_section = "followup"
+            continue
+        if any(
+            low.startswith(prefix)
+            for prefix in ["additional note", "note:", "notes:", "clinical note", "discharge advice", "special instruction"]
+        ):
+            current_section = "notes"
+            continue
+
+        if current_section in sections:
+            value = line if current_section == "meds" else line.lstrip("-•* ").strip()
+            sections[current_section].append(value)
+
+    if not sections["meds"]:
+        for line in lines:
+            if re.search(r"\b(Tab\.|Cap\.|Inj\.|Syp\.|mg|mcg|ml|units?)\b", line, re.IGNORECASE) and any(
+                marker in line.upper() for marker in ["OD", "BD", "TDS", "QID", "HS", "SOS", "DAILY", "TWICE"]
+            ):
+                sections["meds"].append(line)
+
+    return sections
+
+
+def _parse_warning_sign(line: str) -> Dict[str, str]:
+    severity = "BLUE"
+    action = "Follow this instruction and share updates at your next clinic visit."
+    clean = line
+
+    if line.upper().startswith("[RED"):
+        severity = "RED"
+        action = "Seek immediate emergency medical care."
+        clean = re.sub(r"^\[RED[^\]]*\]\s*", "", line, flags=re.IGNORECASE)
+    elif line.upper().startswith("[ORANGE"):
+        severity = "ORANGE"
+        action = "Contact your doctor or hospital clinic promptly."
+        clean = re.sub(r"^\[ORANGE[^\]]*\]\s*", "", line, flags=re.IGNORECASE)
+    elif line.upper().startswith("[BLUE"):
+        severity = "BLUE"
+        action = "General follow-up care instruction."
+        clean = re.sub(r"^\[BLUE[^\]]*\]\s*", "", line, flags=re.IGNORECASE)
+    else:
+        low = line.lower()
+        if any(k in low for k in ["chest pain", "emergency", "immediately", "fainting", "shortness of breath", "bleeding", "101", "below 70", "above 300", "yellowing"]):
+            severity = "RED"
+            action = "Seek immediate emergency medical care."
+        elif any(k in low for k in ["redness", "swelling", "pus", "fever", "bruising", "24 hours", "promptly"]):
+            severity = "ORANGE"
+            action = "Contact your healthcare professional promptly."
+
+    if ":" in clean:
+        title_part, inst_part = clean.split(":", 1)
+        title = title_part.strip()
+        simple_instruction = inst_part.strip()
+    else:
+        title = clean[:80]
+        simple_instruction = clean
+
+    return {
+        "severity": severity,
+        "title": title,
+        "simple_instruction": simple_instruction,
+        "original_line": line,
+        "action_required": action,
+    }
+
+
+def _parse_appointment_line(line: str) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+    date_match = re.search(r"(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", line)
+    time_match = re.search(r"(\d{1,2}:\d{2}\s*(?:AM|PM|am|pm))", line)
+    purpose_match = re.search(r"Purpose:\s*(.+)$", line, re.IGNORECASE)
+    department = line.split(" on ")[0].strip() if " on " in line else line
+
+    location = None
+    if "," in line:
+        after_time = line.split(",", 1)[1]
+        location = after_time.split("Purpose:")[0].strip().rstrip(".")
+
+    appointment_date = date_match.group(1) if date_match else NEEDS_CONFIRMATION_MSG
+    appointment = {
+        "department_or_doctor": department,
+        "appointment_date": appointment_date,
+        "appointment_time": time_match.group(1).upper() if time_match else None,
+        "location": location,
+        "purpose": purpose_match.group(1).strip() if purpose_match else None,
+        "original_line": line,
+        "needs_confirmation": date_match is None,
+    }
+    ambiguity = (
+        {
+            "field": "appointment",
+            "item_name": department,
+            "issue": "Exact follow-up appointment date is missing.",
+            "recommendation": NEEDS_CONFIRMATION_MSG,
+        }
+        if date_match is None
+        else None
+    )
+    return appointment, ambiguity
+
+
+def _build_simple_summary(
+    discharge_date: str,
+    diagnosis: str,
+    medications_count: int,
+    warnings_count: int,
+    appointments_count: int,
+    ambiguities_count: int,
+) -> str:
+    diag_notes = [
+        f"{term.title()}: {plain}"
+        for term, plain in MEDICAL_TERM_EXPLANATIONS.items()
+        if term in diagnosis.lower()
+    ]
+    summary_lines = [f"You were discharged on {discharge_date} after care for {diagnosis}."]
+    if diag_notes:
+        summary_lines.append("In simple words: " + " ".join(diag_notes))
+    summary_lines.append(
+        f"Your discharge summary lists {medications_count} medicine(s), "
+        f"{warnings_count} warning or follow-up sign(s), and {appointments_count} follow-up visit(s)."
+    )
+    if ambiguities_count:
+        summary_lines.append(
+            f"Please note: {ambiguities_count} item(s) need confirmation from your healthcare professional before finalizing your plan."
+        )
+    return " ".join(summary_lines)
+
+
+def deterministic_extract(raw_text: str) -> Dict[str, Any]:
+    """Offline source-grounded parser used when no external LLM is configured or available."""
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    metadata = _parse_patient_metadata(lines)
+    sections = _split_document_sections(lines)
+
+    medications = [_parse_medication_line(line) for line in sections["meds"]]
+    medications, ambiguities = _apply_cross_document_safety_checks(medications, [], raw_text)
+
+    for medication in medications:
+        if medication["needs_confirmation"] and not any(medication["name"] == a.get("item_name") for a in ambiguities):
+            ambiguities.append(
+                {
+                    "field": "medication",
+                    "item_name": medication["name"],
+                    "issue": medication["confirmation_reason"] or "Incomplete medicine instruction.",
+                    "recommendation": NEEDS_CONFIRMATION_MSG,
+                }
+            )
+
+    diagnosis = metadata["diagnosis"]
+    if diagnosis == NEEDS_CONFIRMATION_MSG:
+        ambiguities.append(
+            {
+                "field": "diagnosis",
+                "item_name": "Primary Diagnosis",
+                "issue": "Diagnosis was not clearly identified in the uploaded document.",
+                "recommendation": NEEDS_CONFIRMATION_MSG,
+            }
+        )
+
+    warning_signs = [_parse_warning_sign(line) for line in sections["warnings"]]
+
+    appointments: List[Dict[str, Any]] = []
+    for line in sections["followup"]:
+        appointment, ambiguity = _parse_appointment_line(line)
+        appointments.append(appointment)
+        if ambiguity:
+            ambiguities.append(ambiguity)
+
+    summary = _build_simple_summary(
+        discharge_date=metadata["patient_info"]["discharge_date"],
+        diagnosis=diagnosis,
+        medications_count=len(medications),
+        warnings_count=len(warning_signs),
+        appointments_count=len(appointments),
+        ambiguities_count=len(ambiguities),
+    )
+
+    return {
+        "patient_info": metadata["patient_info"],
         "diagnosis": diagnosis,
-        "procedures": procedures,
-        "allergies": allergies,
+        "procedures": metadata["procedures"],
+        "allergies": metadata["allergies"],
         "medications": medications,
-        "dietary_instructions": diet_lines,
-        "activity_restrictions": activity_lines,
+        "dietary_instructions": sections["diet"],
+        "activity_restrictions": sections["activity"],
         "warning_signs": warning_signs,
         "appointments": appointments,
         "unresolved_ambiguities": ambiguities,
-        "summary_simple_english": " ".join(summary_lines),
+        "summary_simple_english": summary,
         "ai_mode": "source_grounded_deterministic",
     }
 
 
 def _normalize_structured_output(parsed: Dict[str, Any], raw_text: str) -> Dict[str, Any]:
-    """Ensure LLM JSON output has every required field and safe defaults without inventing missing medical facts."""
-    pinfo = parsed.get("patient_info") or {}
+    """Ensure LLM JSON output includes all required fields without inventing missing medical facts."""
+    patient_info = parsed.get("patient_info") or {}
     normalized_meds: List[Dict[str, Any]] = []
-    for m in parsed.get("medications") or []:
-        slots = m.get("slots") or []
+    for med in parsed.get("medications") or []:
+        slots = med.get("slots") or []
         if not slots:
-            slots, _ = _infer_slots_from_frequency(str(m.get("frequency", "")))
-        clock_times = m.get("specific_clock_times") or {}
-        clock_source = m.get("clock_time_source") or ("discharge_summary" if clock_times else "not_specified")
-        duration = m.get("duration") or "Needs confirmation from healthcare professional."
-        dosage = m.get("dosage") or "Needs confirmation from healthcare professional."
-        frequency = m.get("frequency") or "Needs confirmation from healthcare professional."
+            slots, _ = _infer_slots_from_frequency(str(med.get("frequency", "")))
+        clock_times = med.get("specific_clock_times") or {}
+        clock_source = med.get("clock_time_source") or ("discharge_summary" if clock_times else "not_specified")
+        duration = med.get("duration") or NEEDS_CONFIRMATION_MSG
+        dosage = med.get("dosage") or NEEDS_CONFIRMATION_MSG
+        frequency = med.get("frequency") or NEEDS_CONFIRMATION_MSG
         needs_conf = bool(
-            m.get("needs_confirmation")
+            med.get("needs_confirmation")
             or "Needs confirmation" in str(dosage)
             or "Needs confirmation" in str(frequency)
             or "Needs confirmation" in str(duration)
         )
         normalized_meds.append(
             {
-                "name": m.get("name") or "Needs confirmation from healthcare professional.",
+                "name": med.get("name") or NEEDS_CONFIRMATION_MSG,
                 "dosage": dosage,
                 "frequency": frequency,
                 "duration": duration,
-                "duration_days": m.get("duration_days") or _extract_duration_days(str(duration)),
-                "food_instruction": m.get("food_instruction") or "Food timing not specified — confirm with your doctor or pharmacist if needed.",
+                "duration_days": med.get("duration_days") or _extract_duration_days(str(duration)),
+                "food_instruction": med.get("food_instruction") or "Food timing not specified — confirm with your doctor or pharmacist if needed.",
                 "slots": slots or ["as_needed"],
                 "specific_clock_times": clock_times if isinstance(clock_times, dict) else {},
                 "clock_time_source": clock_source,
-                "simple_explanation": m.get("simple_explanation") or "",
-                "original_line": m.get("original_line") or "",
+                "simple_explanation": med.get("simple_explanation") or "",
+                "original_line": med.get("original_line") or "",
                 "needs_confirmation": needs_conf,
-                "confirmation_reason": m.get("confirmation_reason"),
+                "confirmation_reason": med.get("confirmation_reason"),
             }
         )
 
     normalized_warnings: List[Dict[str, Any]] = []
-    for w in parsed.get("warning_signs") or []:
-        sev = str(w.get("severity", "BLUE")).upper()
-        if sev not in {"RED", "ORANGE", "BLUE"}:
-            sev = "ORANGE"
+    for warning in parsed.get("warning_signs") or []:
+        severity = str(warning.get("severity", "BLUE")).upper()
+        if severity not in {"RED", "ORANGE", "BLUE"}:
+            severity = "ORANGE"
         normalized_warnings.append(
             {
-                "severity": sev,
-                "title": w.get("title") or "Warning Sign",
-                "simple_instruction": w.get("simple_instruction") or w.get("original_line") or "",
-                "original_line": w.get("original_line") or w.get("simple_instruction") or "",
-                "action_required": w.get("action_required") or "Contact your healthcare professional.",
+                "severity": severity,
+                "title": warning.get("title") or "Warning Sign",
+                "simple_instruction": warning.get("simple_instruction") or warning.get("original_line") or "",
+                "original_line": warning.get("original_line") or warning.get("simple_instruction") or "",
+                "action_required": warning.get("action_required") or "Contact your healthcare professional.",
             }
         )
 
-    normalized_appts: List[Dict[str, Any]] = []
-    for a in parsed.get("appointments") or []:
-        appt_date = a.get("appointment_date") or a.get("date") or "Needs confirmation from healthcare professional."
-        raw_time = a.get("appointment_time") or a.get("time")
+    normalized_appointments: List[Dict[str, Any]] = []
+    for appt in parsed.get("appointments") or []:
+        appt_date = appt.get("appointment_date") or appt.get("date") or NEEDS_CONFIRMATION_MSG
+        raw_time = appt.get("appointment_time") or appt.get("time")
         if raw_time and "needs confirmation" in str(raw_time).lower():
             raw_time = None
-        dept = (
-            a.get("department_or_doctor")
-            or a.get("department")
-            or a.get("doctor")
-            or a.get("clinic")
+        department = (
+            appt.get("department_or_doctor")
+            or appt.get("department")
+            or appt.get("doctor")
+            or appt.get("clinic")
             or "Follow-up Clinic"
         )
-        normalized_appts.append(
+        normalized_appointments.append(
             {
-                "department_or_doctor": dept,
+                "department_or_doctor": department,
                 "appointment_date": appt_date,
                 "appointment_time": raw_time,
-                "location": a.get("location"),
-                "purpose": a.get("purpose"),
-                "original_line": a.get("original_line") or "",
-                "needs_confirmation": bool(a.get("needs_confirmation") or "Needs confirmation" in str(appt_date)),
+                "location": appt.get("location"),
+                "purpose": appt.get("purpose"),
+                "original_line": appt.get("original_line") or "",
+                "needs_confirmation": bool(appt.get("needs_confirmation") or "Needs confirmation" in str(appt_date)),
             }
         )
 
-    raw_ambigs = parsed.get("unresolved_ambiguities") or []
-    normalized_meds, final_ambigs = _apply_cross_document_safety_checks(normalized_meds, raw_ambigs, raw_text)
+    raw_ambiguities = parsed.get("unresolved_ambiguities") or []
+    normalized_meds, final_ambiguities = _apply_cross_document_safety_checks(normalized_meds, raw_ambiguities, raw_text)
 
     return {
         "patient_info": {
-            "full_name": pinfo.get("full_name") or "Patient (Name not specified in document)",
-            "age": pinfo.get("age"),
-            "gender": pinfo.get("gender"),
-            "discharge_date": pinfo.get("discharge_date") or "Not specified",
-            "hospital_name": pinfo.get("hospital_name"),
-            "hospital_contact": pinfo.get("hospital_contact"),
+            "full_name": patient_info.get("full_name") or "Patient (Name not specified in document)",
+            "age": patient_info.get("age"),
+            "gender": patient_info.get("gender"),
+            "discharge_date": patient_info.get("discharge_date") or "Not specified",
+            "hospital_name": patient_info.get("hospital_name"),
+            "hospital_contact": patient_info.get("hospital_contact"),
         },
-        "diagnosis": parsed.get("diagnosis") or "Needs confirmation from healthcare professional.",
+        "diagnosis": parsed.get("diagnosis") or NEEDS_CONFIRMATION_MSG,
         "procedures": parsed.get("procedures") or [],
         "allergies": parsed.get("allergies") or [],
         "medications": normalized_meds,
         "dietary_instructions": parsed.get("dietary_instructions") or [],
         "activity_restrictions": parsed.get("activity_restrictions") or [],
         "warning_signs": normalized_warnings,
-        "appointments": normalized_appts,
-        "unresolved_ambiguities": final_ambigs,
+        "appointments": normalized_appointments,
+        "unresolved_ambiguities": final_ambiguities,
         "summary_simple_english": parsed.get("summary_simple_english") or deterministic_extract(raw_text)["summary_simple_english"],
         "ai_mode": parsed.get("ai_mode") or "llm_structured_json",
     }
 
 
 async def extract_structured_care_data(raw_text: str) -> Dict[str, Any]:
-    """
-    Use Gemini or OpenAI structured JSON extraction if API key is configured and LLM_PROVIDER != 'deterministic';
-    otherwise use the deterministic source-grounded medical parser.
-    Always falls back cleanly if an external API is unreachable.
-    """
+    """Extract structured care instructions via configured LLM, falling back to the deterministic parser."""
     provider = settings.LLM_PROVIDER.lower()
     if provider == "deterministic" or (not settings.GEMINI_API_KEY and not settings.OPENAI_API_KEY):
         return deterministic_extract(raw_text)
@@ -745,4 +744,3 @@ async def extract_structured_care_data(raw_text: str) -> Dict[str, Any]:
         pass
 
     return deterministic_extract(raw_text)
-

@@ -77,7 +77,6 @@ export const ProcessingPage: React.FC = () => {
         </Link>
       </div>
 
-      {/* 6 Processing Steps */}
       <div className="grid md:grid-cols-2 gap-4">
         {steps.map((s) => (
           <div key={s.num} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-soft flex items-start gap-3.5">
@@ -91,7 +90,6 @@ export const ProcessingPage: React.FC = () => {
         ))}
       </div>
 
-      {/* Flagged Ambiguities */}
       {extracted_info.unresolved_ambiguities.length > 0 && (
         <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-6 space-y-3">
           <div className="flex items-center gap-2 font-extrabold text-amber-950 text-lg">
@@ -110,7 +108,6 @@ export const ProcessingPage: React.FC = () => {
         </div>
       )}
 
-      {/* Side-by-side Original Raw Text & Simplified Summary */}
       <div className="grid lg:grid-cols-2 gap-5">
         <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-2 min-w-0">
           <h3 className="font-extrabold text-navy-900 text-base">Original Discharge Summary Text</h3>

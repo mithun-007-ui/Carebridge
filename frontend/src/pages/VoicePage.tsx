@@ -18,7 +18,7 @@ import {
 import { api } from '../api/client';
 import { EmptyPlanState } from '../components/EmptyPlanState';
 import { LANGUAGES, useCare } from '../context/CareContext';
-import { LanguageCode } from '../types/carebridge';
+import { LanguageCode, Medication } from '../types/carebridge';
 
 const QUICK_QUESTIONS = [
   'What medicines should I take today?',
@@ -28,20 +28,29 @@ const QUICK_QUESTIONS = [
   'What foods should I eat or avoid?',
 ];
 
+interface QaHistoryEntry {
+  question: string;
+  answer: string;
+  sources: string[];
+  found: boolean;
+}
+
 function splitIntoSpeechChunks(text: string, maxLen = 180): string[] {
   const sentences = text
     .replace(/\s+/g, ' ')
     .trim()
     .split(/(?<=[.!?।])\s+/);
+
   const chunks: string[] = [];
   let current = '';
-  for (const s of sentences) {
-    if (!s) continue;
-    if ((current + ' ' + s).trim().length <= maxLen) {
-      current = (current + ' ' + s).trim();
+  for (const sentence of sentences) {
+    if (!sentence) continue;
+    const candidate = `${current} ${sentence}`.trim();
+    if (candidate.length <= maxLen) {
+      current = candidate;
     } else {
       if (current) chunks.push(current);
-      current = s;
+      current = sentence;
     }
   }
   if (current) chunks.push(current);
@@ -50,37 +59,206 @@ function splitIntoSpeechChunks(text: string, maxLen = 180): string[] {
 
 function findBestVoice(voices: SpeechSynthesisVoice[], langCode: LanguageCode): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
-  const target = LANGUAGES.find((l) => l.code === langCode)?.speech_lang.toLowerCase() || 'en-in';
-  const base = target.split('-')[0];
+  const target = LANGUAGES.find((lang) => lang.code === langCode)?.speech_lang.toLowerCase() || 'en-in';
+  const baseLang = target.split('-')[0];
   return (
-    voices.find((v) => v.lang.toLowerCase() === target) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith(base)) ||
+    voices.find((voice) => voice.lang.toLowerCase() === target) ||
+    voices.find((voice) => voice.lang.toLowerCase().startsWith(baseLang)) ||
     null
   );
 }
+
+interface QaPanelProps {
+  listening: boolean;
+  sttSupported: boolean;
+  autoReadAnswers: boolean;
+  question: string;
+  asking: boolean;
+  onToggleMic: () => void;
+  onToggleAutoRead: (checked: boolean) => void;
+  onQuestionChange: (value: string) => void;
+  onSubmit: (questionText: string) => void;
+}
+
+const VoiceQaPanel: React.FC<QaPanelProps> = ({
+  listening,
+  sttSupported,
+  autoReadAnswers,
+  question,
+  asking,
+  onToggleMic,
+  onToggleAutoRead,
+  onQuestionChange,
+  onSubmit,
+}) => (
+  <section
+    aria-label="Voice questions and answers"
+    className="lg:col-span-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-soft flex flex-col items-center text-center space-y-4"
+  >
+    <button
+      type="button"
+      onClick={onToggleMic}
+      aria-pressed={listening}
+      aria-label={listening ? 'Stop voice listening' : 'Tap microphone to ask a question'}
+      className={`w-28 h-28 rounded-full flex items-center justify-center shadow-lg transition transform active:scale-95 ${
+        listening ? 'bg-red-600 text-white animate-pulse' : 'bg-tealcare-600 text-white hover:bg-tealcare-700'
+      }`}
+    >
+      {listening ? (
+        <MicOff className="w-12 h-12" aria-hidden="true" />
+      ) : (
+        <Mic className="w-12 h-12" aria-hidden="true" />
+      )}
+    </button>
+
+    <div>
+      <h2 className="text-xl font-extrabold text-navy-900">
+        {listening ? 'Listening... Speak Now' : 'Tap Microphone to Ask'}
+      </h2>
+      <p className="text-sm text-navy-700 mt-1">
+        {sttSupported
+          ? 'Ask about medicines, appointments, warning signs, food, or medical terms.'
+          : 'Microphone speech input is not supported in this browser — type or tap a quick question below.'}
+      </p>
+    </div>
+
+    <div className="w-full rounded-xl bg-skycare-50 border border-skycare-200 p-3 text-xs font-semibold text-navy-800 flex items-start gap-2 text-left">
+      <ShieldCheck className="w-4 h-4 text-tealcare-700 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>
+        Grounded Safety Rule: Answers come strictly from your verified care plan. Missing information will tell you to
+        consult your healthcare professional.
+      </span>
+    </div>
+
+    <label className="w-full flex items-center justify-between text-sm font-bold text-navy-900 px-1 cursor-pointer">
+      <span>Read answers aloud automatically</span>
+      <input
+        type="checkbox"
+        checked={autoReadAnswers}
+        onChange={(e) => onToggleAutoRead(e.target.checked)}
+        className="w-5 h-5 accent-tealcare-600"
+      />
+    </label>
+
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit(question);
+      }}
+      className="w-full flex gap-2 pt-1"
+    >
+      <label htmlFor="voice-question-input" className="sr-only">
+        Type a question about your discharge summary
+      </label>
+      <input
+        id="voice-question-input"
+        type="text"
+        value={question}
+        onChange={(e) => onQuestionChange(e.target.value)}
+        placeholder="Or type your question..."
+        className="flex-1 min-h-[48px] px-4 py-3 rounded-xl border border-slate-300 text-base"
+      />
+      <button
+        type="submit"
+        disabled={asking}
+        aria-label="Ask question"
+        className="min-h-[48px] px-5 py-3 rounded-xl bg-navy-900 text-white font-bold"
+      >
+        <Send className="w-5 h-5" aria-hidden="true" />
+      </button>
+    </form>
+
+    <div className="w-full text-left space-y-2 pt-2">
+      <div className="text-xs font-extrabold uppercase text-slate-600">Tap a Quick Question</div>
+      <div className="flex flex-wrap gap-2">
+        {QUICK_QUESTIONS.map((promptText) => (
+          <button
+            key={promptText}
+            type="button"
+            onClick={() => onSubmit(promptText)}
+            className="min-h-[44px] text-left text-sm font-bold px-3.5 py-2 rounded-xl bg-skycare-50 border border-skycare-200 text-navy-900 hover:bg-skycare-100"
+          >
+            {promptText}
+          </button>
+        ))}
+      </div>
+    </div>
+  </section>
+);
+
+interface MedicineAudioListProps {
+  medications: Medication[];
+  activeMedId: string | null;
+  isSpeaking: boolean;
+  onSpeakMedicine: (text: string, label: string, medId: string) => void;
+}
+
+const MedicineAudioList: React.FC<MedicineAudioListProps> = ({
+  medications,
+  activeMedId,
+  isSpeaking,
+  onSpeakMedicine,
+}) => (
+  <section
+    aria-label="Individual medicine voice instructions"
+    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-soft space-y-3"
+  >
+    <h3 className="text-xl font-extrabold text-navy-900">Listen to Individual Medicines</h3>
+    <p className="text-sm text-navy-700">
+      Tap <strong>Listen</strong> next to any medicine to hear exact dose, schedule, and food rules.
+    </p>
+    <div className="space-y-3">
+      {medications.map((med) => {
+        const isActive = activeMedId === med.id && isSpeaking;
+        return (
+          <div
+            key={med.id}
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border p-4 transition ${
+              isActive ? 'border-tealcare-600 bg-tealcare-50/70 shadow-sm' : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="font-extrabold text-navy-900 text-base">
+                {med.name} <span className="text-tealcare-700">({med.dosage})</span>
+              </div>
+              <div className="text-sm text-navy-800">{med.simple_explanation}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSpeakMedicine(med.simple_explanation, med.name, med.id)}
+              aria-label={`Listen to instructions for ${med.name}`}
+              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-tealcare-600 text-white text-sm font-extrabold shrink-0 hover:bg-tealcare-700"
+            >
+              <Volume2 className="w-4 h-4" aria-hidden="true" />
+              {isActive ? 'Playing...' : 'Listen'}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  </section>
+);
 
 export const VoicePage: React.FC = () => {
   const { activeBundle, language, setLanguage, notify } = useCare();
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [voicesLoaded, setVoicesLoaded] = useState(false);
-  const [lastSpokenText, setLastSpokenText] = useState<string>('');
-  const [activeLabel, setActiveLabel] = useState<string>('');
+  const [lastSpokenText, setLastSpokenText] = useState('');
+  const [activeLabel, setActiveLabel] = useState('');
   const [activeMedId, setActiveMedId] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [speechRate, setSpeechRate] = useState<number>(0.9);
+  const [speechRate, setSpeechRate] = useState(0.9);
   const [autoReadAnswers, setAutoReadAnswers] = useState(true);
   const [question, setQuestion] = useState('');
   const [listening, setListening] = useState(false);
-  const [qaHistory, setQaHistory] = useState<
-    Array<{ q: string; a: string; sources: string[]; found: boolean }>
-  >([]);
+  const [qaHistory, setQaHistory] = useState<QaHistoryEntry[]>([]);
   const [asking, setAsking] = useState(false);
 
   const recognitionRef = useRef<any>(null);
   const chunksRef = useRef<string[]>([]);
-  const chunkIndexRef = useRef<number>(0);
-  const cancelledRef = useRef<boolean>(false);
+  const chunkIndexRef = useRef(0);
+  const cancelledRef = useRef(false);
 
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
   const sttSupported =
@@ -90,8 +268,7 @@ export const VoicePage: React.FC = () => {
   useEffect(() => {
     if (!ttsSupported) return;
     const loadVoices = () => {
-      const list = window.speechSynthesis.getVoices();
-      setVoices(list);
+      setVoices(window.speechSynthesis.getVoices());
       setVoicesLoaded(true);
     };
     loadVoices();
@@ -116,47 +293,38 @@ export const VoicePage: React.FC = () => {
   const activeActivity = translated ? translated.activity_restrictions : extracted_info.activity_restrictions;
   const activeAppts = translated ? translated.appointments : appointments;
 
-  const currentLangMeta = LANGUAGES.find((l) => l.code === language) || LANGUAGES[0];
+  const currentLangMeta = LANGUAGES.find((lang) => lang.code === language) || LANGUAGES[0];
   const matchedVoice = findBestVoice(voices, language);
   const englishFallbackVoice = findBestVoice(voices, 'en');
   const voiceUnavailableForLang = ttsSupported && voicesLoaded && language !== 'en' && !matchedVoice;
 
-  const speakNextChunk = (
-    speechLang: string,
-    selectedVoice: SpeechSynthesisVoice | null,
-    rate: number
-  ) => {
+  const speakNextChunk = (speechLang: string, selectedVoice: SpeechSynthesisVoice | null, rate: number) => {
     if (cancelledRef.current || chunkIndexRef.current >= chunksRef.current.length) {
       setIsSpeaking(false);
       setIsPaused(false);
       setActiveMedId(null);
       return;
     }
-    const chunk = chunksRef.current[chunkIndexRef.current];
-    const utter = new SpeechSynthesisUtterance(chunk);
-    utter.lang = selectedVoice?.lang || speechLang;
-    if (selectedVoice) utter.voice = selectedVoice;
-    utter.rate = rate;
-    utter.onend = () => {
+
+    const utterance = new SpeechSynthesisUtterance(chunksRef.current[chunkIndexRef.current]);
+    utterance.lang = selectedVoice?.lang || speechLang;
+    if (selectedVoice) utterance.voice = selectedVoice;
+    utterance.rate = rate;
+    utterance.onend = () => {
       if (!cancelledRef.current) {
         chunkIndexRef.current += 1;
         speakNextChunk(speechLang, selectedVoice, rate);
       }
     };
-    utter.onerror = () => {
+    utterance.onerror = () => {
       setIsSpeaking(false);
       setIsPaused(false);
       setActiveMedId(null);
     };
-    window.speechSynthesis.speak(utter);
+    window.speechSynthesis.speak(utterance);
   };
 
-  const speak = (
-    text: string,
-    label = 'Care Plan Audio',
-    medId: string | null = null,
-    forceEnglish = false
-  ) => {
+  const speak = (text: string, label = 'Care Plan Audio', medId: string | null = null, forceEnglish = false) => {
     if (!ttsSupported) {
       notify('error', 'Text-to-speech is not supported in this browser.');
       return;
@@ -169,7 +337,7 @@ export const VoicePage: React.FC = () => {
 
     const targetLang: LanguageCode = forceEnglish ? 'en' : language;
     const targetVoice = forceEnglish ? englishFallbackVoice : matchedVoice;
-    const targetLangTag = LANGUAGES.find((l) => l.code === targetLang)?.speech_lang || 'en-IN';
+    const targetLangTag = LANGUAGES.find((lang) => lang.code === targetLang)?.speech_lang || 'en-IN';
 
     if (!forceEnglish && voiceUnavailableForLang) {
       notify(
@@ -178,6 +346,7 @@ export const VoicePage: React.FC = () => {
       );
     }
 
+    // Allow speechSynthesis.cancel() to flush before queueing new chunks
     setTimeout(() => {
       cancelledRef.current = false;
       chunksRef.current = splitIntoSpeechChunks(clean);
@@ -218,52 +387,51 @@ export const VoicePage: React.FC = () => {
   };
 
   const buildFullPlanText = (useEnglish = false) => {
-    const sum = useEnglish ? care_plan.summary_simple_english : activeSummary;
+    const summaryText = useEnglish ? care_plan.summary_simple_english : activeSummary;
     const medsList = useEnglish ? medications : activeMeds;
     const warnsList = useEnglish ? warning_signs : activeWarnings;
-    const medPart = medsList.map((m) => m.simple_explanation).join(' ');
-    const warnPart = warnsList.map((w) => `${w.severity} alert: ${w.title}. ${w.simple_instruction}`).join(' ');
-    return `${sum} Medicines: ${medPart} Warning signs: ${warnPart}`;
-  };
-
-  const readCompleteCarePlan = () => {
-    speak(buildFullPlanText(false), `Complete Care Plan (${currentLangMeta.name})`);
+    const medsSpeech = medsList.map((med) => med.simple_explanation).join(' ');
+    const warningsSpeech = warnsList
+      .map((warning) => `${warning.severity} alert: ${warning.title}. ${warning.simple_instruction}`)
+      .join(' ');
+    return `${summaryText} Medicines: ${medsSpeech} Warning signs: ${warningsSpeech}`;
   };
 
   const readWarnings = () => {
     const text = activeWarnings
-      .map((w) => `${w.severity} warning: ${w.title}. ${w.simple_instruction}. ${w.action_required}`)
+      .map((warning) => `${warning.severity} warning: ${warning.title}. ${warning.simple_instruction}. ${warning.action_required}`)
       .join(' ');
     speak(text || 'No warning signs listed.', 'Emergency Warning Signs');
   };
 
   const readDietAndActivity = () => {
-    const d = activeDiet.join(' ');
-    const a = activeActivity.join(' ');
-    speak(`Food instructions: ${d}. Activity instructions: ${a}.`, 'Food & Activity Instructions');
+    speak(
+      `Food instructions: ${activeDiet.join(' ')}. Activity instructions: ${activeActivity.join(' ')}.`,
+      'Food & Activity Instructions'
+    );
   };
 
   const readAppointments = () => {
     const text = activeAppts
       .map(
-        (a) =>
-          `${a.department_or_doctor} on ${a.appointment_date}${a.appointment_time ? ' at ' + a.appointment_time : ''}.`
+        (appt) =>
+          `${appt.department_or_doctor} on ${appt.appointment_date}${appt.appointment_time ? ` at ${appt.appointment_time}` : ''}.`
       )
       .join(' ');
     speak(text || 'No follow-up appointment date documented.', 'Upcoming Follow-Up Visits');
   };
 
-  const submitQuestion = async (qText: string) => {
-    const clean = qText.trim();
+  const submitQuestion = async (questionText: string) => {
+    const clean = questionText.trim();
     if (!clean) return;
     setAsking(true);
     try {
-      const res = await api.askVoiceAssistant(care_plan.id, clean, language);
-      const found = !res.answer.toLowerCase().includes('not available in your discharge summary');
-      setQaHistory((prev) => [{ q: clean, a: res.answer, sources: res.grounded_sources, found }, ...prev]);
+      const response = await api.askVoiceAssistant(care_plan.id, clean, language);
+      const found = !response.answer.toLowerCase().includes('not available in your discharge summary');
+      setQaHistory((prev) => [{ question: clean, answer: response.answer, sources: response.grounded_sources, found }, ...prev]);
       setQuestion('');
       if (autoReadAnswers && ttsSupported) {
-        speak(res.answer, 'Voice Assistant Answer');
+        speak(response.answer, 'Voice Assistant Answer');
       }
     } catch (err: any) {
       notify('error', err?.message || 'Could not answer question.');
@@ -286,29 +454,29 @@ export const VoicePage: React.FC = () => {
       setListening(false);
       return;
     }
-    const rec = new SpeechRec();
-    rec.lang = currentLangMeta.speech_lang;
-    rec.interimResults = false;
-    rec.maxAlternatives = 1;
-    rec.onresult = (event: any) => {
+
+    const recognition = new SpeechRec();
+    recognition.lang = currentLangMeta.speech_lang;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event: any) => {
       const transcript = event.results[0][0].transcript;
       setQuestion(transcript);
       setListening(false);
       submitQuestion(transcript);
     };
-    rec.onerror = () => {
+    recognition.onerror = () => {
       setListening(false);
       notify('warning', 'Could not hear clearly. Please try again or type your question.');
     };
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
+    recognition.onend = () => setListening(false);
+    recognitionRef.current = recognition;
     setListening(true);
-    rec.start();
+    recognition.start();
   };
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      {/* Header & Language / Speed Selector */}
       <section className="rounded-3xl bg-skycare-50 border border-skycare-200 p-4 sm:p-8 shadow-soft space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="min-w-0">
@@ -317,8 +485,7 @@ export const VoicePage: React.FC = () => {
               <span>Voice Care Assistant</span>
             </h1>
             <p className="text-navy-700 mt-1 text-sm sm:text-base">
-              Listen to your verified care plan aloud or ask questions by voice. Answers use only your discharge
-              summary.
+              Listen to your verified care plan aloud or ask questions by voice. Answers use only your discharge summary.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 shrink-0">
@@ -333,9 +500,9 @@ export const VoicePage: React.FC = () => {
                 onChange={(e) => setLanguage(e.target.value as LanguageCode)}
                 className="w-full sm:w-auto min-h-[48px] px-3.5 py-2.5 rounded-xl border-2 border-skycare-200 bg-white font-bold text-sm sm:text-base text-navy-900"
               >
-                {LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.native} ({l.name})
+                {LANGUAGES.map((langOption) => (
+                  <option key={langOption.code} value={langOption.code}>
+                    {langOption.native} ({langOption.name})
                   </option>
                 ))}
               </select>
@@ -359,7 +526,6 @@ export const VoicePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Browser Voice Support Status & Graceful Fallback */}
         <div
           role="status"
           aria-live="polite"
@@ -402,11 +568,10 @@ export const VoicePage: React.FC = () => {
           )}
         </div>
 
-        {/* Primary Care Plan & Section Audio Triggers */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:flex xl:flex-wrap gap-3">
           <button
             type="button"
-            onClick={readCompleteCarePlan}
+            onClick={() => speak(buildFullPlanText(false), `Complete Care Plan (${currentLangMeta.name})`)}
             aria-label="Play complete care plan aloud"
             className="min-h-[54px] inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-tealcare-600 text-white font-extrabold text-sm sm:text-base hover:bg-tealcare-700 shadow-sm"
           >
@@ -442,7 +607,6 @@ export const VoicePage: React.FC = () => {
           </button>
         </div>
 
-        {/* Dedicated Play / Pause / Resume / Stop / Repeat Transport Bar */}
         <div
           role="region"
           aria-label="Audio playback controls"
@@ -502,102 +666,19 @@ export const VoicePage: React.FC = () => {
         </div>
       </section>
 
-      {/* Main Split: Voice Q&A + Individual Medicine Listeners */}
       <div className="grid lg:grid-cols-12 gap-6">
-        {/* Large Microphone Voice Q&A */}
-        <section
-          aria-label="Voice questions and answers"
-          className="lg:col-span-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-soft flex flex-col items-center text-center space-y-4"
-        >
-          <button
-            type="button"
-            onClick={toggleMicrophone}
-            aria-pressed={listening}
-            aria-label={listening ? 'Stop voice listening' : 'Tap microphone to ask a question'}
-            className={`w-28 h-28 rounded-full flex items-center justify-center shadow-lg transition transform active:scale-95 ${
-              listening
-                ? 'bg-red-600 text-white animate-pulse'
-                : 'bg-tealcare-600 text-white hover:bg-tealcare-700'
-            }`}
-          >
-            {listening ? <MicOff className="w-12 h-12" aria-hidden="true" /> : <Mic className="w-12 h-12" aria-hidden="true" />}
-          </button>
+        <VoiceQaPanel
+          listening={listening}
+          sttSupported={sttSupported}
+          autoReadAnswers={autoReadAnswers}
+          question={question}
+          asking={asking}
+          onToggleMic={toggleMicrophone}
+          onToggleAutoRead={setAutoReadAnswers}
+          onQuestionChange={setQuestion}
+          onSubmit={submitQuestion}
+        />
 
-          <div>
-            <h2 className="text-xl font-extrabold text-navy-900">
-              {listening ? 'Listening... Speak Now' : 'Tap Microphone to Ask'}
-            </h2>
-            <p className="text-sm text-navy-700 mt-1">
-              {sttSupported
-                ? 'Ask about medicines, appointments, warning signs, food, or medical terms.'
-                : 'Microphone speech input is not supported in this browser — type or tap a quick question below.'}
-            </p>
-          </div>
-
-          <div className="w-full rounded-xl bg-skycare-50 border border-skycare-200 p-3 text-xs font-semibold text-navy-800 flex items-start gap-2 text-left">
-            <ShieldCheck className="w-4 h-4 text-tealcare-700 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              Grounded Safety Rule: Answers come strictly from your verified care plan. Missing information will tell
-              you to consult your healthcare professional.
-            </span>
-          </div>
-
-          <label className="w-full flex items-center justify-between text-sm font-bold text-navy-900 px-1 cursor-pointer">
-            <span>Read answers aloud automatically</span>
-            <input
-              type="checkbox"
-              checked={autoReadAnswers}
-              onChange={(e) => setAutoReadAnswers(e.target.checked)}
-              className="w-5 h-5 accent-tealcare-600"
-            />
-          </label>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              submitQuestion(question);
-            }}
-            className="w-full flex gap-2 pt-1"
-          >
-            <label htmlFor="voice-question-input" className="sr-only">
-              Type a question about your discharge summary
-            </label>
-            <input
-              id="voice-question-input"
-              type="text"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Or type your question..."
-              className="flex-1 min-h-[48px] px-4 py-3 rounded-xl border border-slate-300 text-base"
-            />
-            <button
-              type="submit"
-              disabled={asking}
-              aria-label="Ask question"
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-navy-900 text-white font-bold"
-            >
-              <Send className="w-5 h-5" aria-hidden="true" />
-            </button>
-          </form>
-
-          <div className="w-full text-left space-y-2 pt-2">
-            <div className="text-xs font-extrabold uppercase text-slate-600">Tap a Quick Question</div>
-            <div className="flex flex-wrap gap-2">
-              {QUICK_QUESTIONS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => submitQuestion(q)}
-                  className="min-h-[44px] text-left text-sm font-bold px-3.5 py-2 rounded-xl bg-skycare-50 border border-skycare-200 text-navy-900 hover:bg-skycare-100"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Individual Medicine Readers + Q&A Responses */}
         <div className="lg:col-span-7 space-y-4">
           {qaHistory.length > 0 && (
             <section
@@ -614,17 +695,17 @@ export const VoicePage: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-tealcare-700">You asked: {item.q}</span>
+                    <span className="text-xs font-extrabold text-tealcare-700">You asked: {item.question}</span>
                     <button
                       type="button"
-                      onClick={() => speak(item.a, 'Answer Playback')}
-                      aria-label={`Read answer aloud for ${item.q}`}
+                      onClick={() => speak(item.answer, 'Answer Playback')}
+                      aria-label={`Read answer aloud for ${item.question}`}
                       className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-tealcare-600 text-white text-xs font-bold"
                     >
                       <Volume2 className="w-3.5 h-3.5" aria-hidden="true" /> Listen
                     </button>
                   </div>
-                  <p className="text-base font-semibold text-navy-900">{item.a}</p>
+                  <p className="text-base font-semibold text-navy-900">{item.answer}</p>
                   {item.sources.length > 0 && (
                     <div className="text-xs text-slate-600 font-mono bg-slate-50 rounded-lg p-2 flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emeraldcare-600 shrink-0" aria-hidden="true" />
@@ -636,46 +717,12 @@ export const VoicePage: React.FC = () => {
             </section>
           )}
 
-          <section
-            aria-label="Individual medicine voice instructions"
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-soft space-y-3"
-          >
-            <h3 className="text-xl font-extrabold text-navy-900">Listen to Individual Medicines</h3>
-            <p className="text-sm text-navy-700">
-              Tap <strong>Listen</strong> next to any medicine to hear exact dose, schedule, and food rules.
-            </p>
-            <div className="space-y-3">
-              {activeMeds.map((m) => {
-                const isActive = activeMedId === m.id && isSpeaking;
-                return (
-                  <div
-                    key={m.id}
-                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border p-4 transition ${
-                      isActive
-                        ? 'border-tealcare-600 bg-tealcare-50/70 shadow-sm'
-                        : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    <div className="space-y-1">
-                      <div className="font-extrabold text-navy-900 text-base">
-                        {m.name} <span className="text-tealcare-700">({m.dosage})</span>
-                      </div>
-                      <div className="text-sm text-navy-800">{m.simple_explanation}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => speak(m.simple_explanation, m.name, m.id)}
-                      aria-label={`Listen to instructions for ${m.name}`}
-                      className="min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-tealcare-600 text-white text-sm font-extrabold shrink-0 hover:bg-tealcare-700"
-                    >
-                      <Volume2 className="w-4 h-4" aria-hidden="true" />
-                      {isActive ? 'Playing...' : 'Listen'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+          <MedicineAudioList
+            medications={activeMeds}
+            activeMedId={activeMedId}
+            isSpeaking={isSpeaking}
+            onSpeakMedicine={(text, label, medId) => speak(text, label, medId)}
+          />
         </div>
       </div>
     </div>

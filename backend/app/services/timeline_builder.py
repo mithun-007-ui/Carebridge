@@ -28,23 +28,23 @@ def build_recovery_timeline(
     for day in range(1, total_days + 1):
         date_label = (base_date + timedelta(days=day - 1)).isoformat() if base_date else f"Day {day}"
         active_meds = []
-        for m in medications:
-            d_days = m.get("duration_days")
-            if d_days is None or day <= d_days:
+        for med in medications:
+            duration_days = med.get("duration_days")
+            if duration_days is None or day <= duration_days:
                 active_meds.append(
                     {
-                        "name": m["name"],
-                        "dosage": m["dosage"],
-                        "frequency": m["frequency"],
-                        "food_instruction": m["food_instruction"],
-                        "needs_confirmation": m.get("needs_confirmation", False),
+                        "name": med["name"],
+                        "dosage": med["dosage"],
+                        "frequency": med["frequency"],
+                        "food_instruction": med["food_instruction"],
+                        "needs_confirmation": med.get("needs_confirmation", False),
                     }
                 )
 
-        day_appointments = []
-        for a in appointments:
-            if base_date and a.get("appointment_date") == date_label:
-                day_appointments.append(a)
+        day_appointments = [
+            appt for appt in appointments
+            if base_date and appt.get("appointment_date") == date_label
+        ]
 
         day_notes = []
         if day == 1:

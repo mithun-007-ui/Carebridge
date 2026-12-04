@@ -655,8 +655,3 @@ Follow-up Appointment:
     assert "Time not specified in source" in norm_pdf
     # Ensure appointment confirmation phrase is NOT duplicated
     assert norm_pdf.count("Needs confirmation from healthcare professional") <= 1
-
-
-
-
-

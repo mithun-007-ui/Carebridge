@@ -39,7 +39,6 @@ export const RecoveryPage: React.FC = () => {
         </span>
       </div>
 
-      {/* Recharts Visual Active Medicine Load */}
       {chartData.length > 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft">
           <h2 className="text-lg font-extrabold text-navy-900 mb-4">Documented Daily Medicine Count</h2>
@@ -56,7 +55,6 @@ export const RecoveryPage: React.FC = () => {
         </div>
       )}
 
-      {/* Day Cards */}
       <div className="space-y-4">
         {timeline.map((day) => (
           <div key={day.day_number} className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-4">

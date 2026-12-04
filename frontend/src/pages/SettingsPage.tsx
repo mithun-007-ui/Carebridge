@@ -51,7 +51,6 @@ export const SettingsPage: React.FC = () => {
         </p>
       </div>
 
-      {/* Preferred Language */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-4">
         <h2 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">
           <Globe className="w-5 h-5 text-tealcare-600" /> Preferred Care Plan Language
@@ -75,7 +74,6 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Elderly Accessibility Controls */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-4">
         <h2 className="text-xl font-extrabold text-navy-900">Elderly & Visual Accessibility</h2>
         <div className="grid sm:grid-cols-2 gap-4">
@@ -117,7 +115,6 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Saved / Recent Care Plans */}
       {savedPlans.length > 0 && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-3">
           <h2 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">

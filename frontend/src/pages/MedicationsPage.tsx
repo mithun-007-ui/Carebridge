@@ -94,7 +94,6 @@ export const MedicationsPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Missed Dose Safety Banner */}
       {hasMissed && (
         <div className="rounded-2xl border-2 border-red-400 bg-red-50 p-4 flex items-start gap-3 text-red-900">
           <ShieldAlert className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
@@ -105,7 +104,6 @@ export const MedicationsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Day Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {(availableDays.length > 0 ? availableDays : [1]).map((day) => (
           <button
@@ -123,7 +121,6 @@ export const MedicationsPage: React.FC = () => {
         ))}
       </div>
 
-      {/* Slots Grid */}
       <div className="grid md:grid-cols-2 gap-5">
         {SLOTS.map(({ key, label }) => {
           const items = dayReminders.filter((r) => r.slot === key);
@@ -180,7 +177,6 @@ export const MedicationsPage: React.FC = () => {
                           </span>
                         </div>
 
-                        {/* Clock time display or patient confirmation */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white rounded-lg p-2.5 border border-slate-200 text-xs">
                           <div className="flex items-center gap-1.5 font-semibold text-navy-800">
                             <Clock className="w-3.5 h-3.5 text-tealcare-600 shrink-0" aria-hidden="true" />
@@ -212,7 +208,6 @@ export const MedicationsPage: React.FC = () => {
                           )}
                         </div>
 
-                        {/* Action Buttons */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <button
                             type="button"

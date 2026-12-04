@@ -33,23 +33,22 @@ def answer_patient_question(question: str, care_plan_data: Dict[str, Any], langu
     (and verified translated plan when language_code != 'en').
     Never diagnoses, prescribes, or guesses missing info.
     """
-    q = question.strip().lower()
-    if not q:
+    normalized_question = question.strip().lower()
+    if not normalized_question:
         return _not_available(language_code)
 
     translations = care_plan_data.get("translations") or {}
     translated_plan = (translations.get(language_code) or {}).get("plan") if language_code != "en" else None
 
-    meds: List[Dict[str, Any]] = (translated_plan or {}).get("medications") or care_plan_data.get("medications", [])
-    appts: List[Dict[str, Any]] = (translated_plan or {}).get("appointments") or care_plan_data.get("appointments", [])
+    medications: List[Dict[str, Any]] = (translated_plan or {}).get("medications") or care_plan_data.get("medications", [])
+    appointments: List[Dict[str, Any]] = (translated_plan or {}).get("appointments") or care_plan_data.get("appointments", [])
     warnings: List[Dict[str, Any]] = (translated_plan or {}).get("warning_signs") or care_plan_data.get("warning_signs", [])
-    diet: List[str] = (translated_plan or {}).get("dietary_instructions") or care_plan_data.get("dietary_instructions", [])
-    activity: List[str] = (translated_plan or {}).get("activity_restrictions") or care_plan_data.get("activity_restrictions", [])
+    diet_rules: List[str] = (translated_plan or {}).get("dietary_instructions") or care_plan_data.get("dietary_instructions", [])
+    activity_rules: List[str] = (translated_plan or {}).get("activity_restrictions") or care_plan_data.get("activity_restrictions", [])
     diagnosis: str = care_plan_data.get("diagnosis", "")
     allergies: List[str] = care_plan_data.get("allergies", [])
 
-    # Never diagnose or advise changing prescribed medicines
-    if any(k in q for k in ["stop taking", "skip", "double dose", "change dose", "can i stop", "diagnose"]):
+    if any(k in normalized_question for k in ["stop taking", "skip", "double dose", "change dose", "can i stop", "diagnose"]):
         return {
             "answer": (
                 "Do not change, skip, or double any prescribed medicine on your own. "
@@ -60,10 +59,9 @@ def answer_patient_question(question: str, care_plan_data: Dict[str, Any], langu
             "found_in_source": False,
         }
 
-    # 1. Medical term lookup
-    if any(k in q for k in ["what does", "meaning of", "mean", "explain term", "explain"]):
+    if any(k in normalized_question for k in ["what does", "meaning of", "mean", "explain term", "explain"]):
         for term, explanation in MEDICAL_TERM_EXPLANATIONS.items():
-            if term in q:
+            if term in normalized_question:
                 return {
                     "answer": f"'{term.title()}' means: {explanation} (Always check with your healthcare professional if you have questions about your condition.)",
                     "grounded_sources": [f"Diagnosis: {diagnosis}"],
@@ -72,44 +70,41 @@ def answer_patient_question(question: str, care_plan_data: Dict[str, Any], langu
                 }
         return _not_available(language_code)
 
-    # 2. Medicines today / dosage / schedule
-    if any(k in q for k in ["medicine", "medication", "tablet", "pill", "injection", "take today", "dose", "dosage", "दवा", "மருந்து", "మందు", "മരുന്ന്", "ಔಷಧಿ"]):
-        if not meds:
+    if any(k in normalized_question for k in ["medicine", "medication", "tablet", "pill", "injection", "take today", "dose", "dosage", "दवा", "மருந்து", "మందు", "മരുന്ന്", "ಔಷಧಿ"]):
+        if not medications:
             return _not_available(language_code)
         lines = []
-        for m in meds:
-            if language_code != "en" and translated_plan and m.get("simple_explanation"):
-                lines.append(m["simple_explanation"])
+        for med in medications:
+            if language_code != "en" and translated_plan and med.get("simple_explanation"):
+                lines.append(med["simple_explanation"])
             else:
                 lines.append(
-                    f"{m['name']} ({m['dosage']}) — {m['frequency']}, {m['food_instruction']}, duration: {m['duration']}."
+                    f"{med['name']} ({med['dosage']}) — {med['frequency']}, {med['food_instruction']}, duration: {med['duration']}."
                 )
         prefix = "Based on your verified care plan, here are your prescribed medicines: " if language_code == "en" else ""
         return {
             "answer": prefix + " ".join(lines),
-            "grounded_sources": [m.get("original_line", m["name"]) for m in meds],
+            "grounded_sources": [med.get("original_line", med["name"]) for med in medications],
             "language_code": language_code,
             "found_in_source": True,
         }
 
-    # 3. Appointment / follow-up
-    if any(k in q for k in ["appointment", "follow-up", "follow up", "doctor visit", "next visit", "when should i visit", "अस्पताल", "மருத்துவ", "డాక్టర్"]):
-        if not appts:
+    if any(k in normalized_question for k in ["appointment", "follow-up", "follow up", "doctor visit", "next visit", "when should i visit", "अस्पताल", "மருத்துவ", "డాక్టర్"]):
+        if not appointments:
             return _not_available(language_code)
         parts = []
-        for a in appts:
-            t_str = f" at {a['appointment_time']}" if a.get("appointment_time") else ""
-            loc_str = f" ({a['location']})" if a.get("location") else ""
-            parts.append(f"{a['department_or_doctor']} on {a['appointment_date']}{t_str}{loc_str}.")
+        for appt in appointments:
+            time_suffix = f" at {appt['appointment_time']}" if appt.get("appointment_time") else ""
+            location_suffix = f" ({appt['location']})" if appt.get("location") else ""
+            parts.append(f"{appt['department_or_doctor']} on {appt['appointment_date']}{time_suffix}{location_suffix}.")
         return {
             "answer": "Your next documented follow-up appointment is: " + " ".join(parts),
-            "grounded_sources": [a.get("original_line", a["department_or_doctor"]) for a in appts],
+            "grounded_sources": [appt.get("original_line", appt["department_or_doctor"]) for appt in appointments],
             "language_code": language_code,
             "found_in_source": True,
         }
 
-    # 4. Warning signs / emergency
-    if any(k in q for k in ["warning", "emergency", "danger", "red flag", "watch for", "hospital", "चेतावनी", "அவசர"]):
+    if any(k in normalized_question for k in ["warning", "emergency", "danger", "red flag", "watch for", "hospital", "चेतावनी", "அவசர"]):
         if not warnings:
             return _not_available(language_code)
         parts = [f"[{w['severity']}] {w['title']}: {w['simple_instruction']} {w['action_required']}" for w in warnings]
@@ -120,30 +115,27 @@ def answer_patient_question(question: str, care_plan_data: Dict[str, Any], langu
             "found_in_source": True,
         }
 
-    # 5. Diet / food
-    if any(k in q for k in ["eat", "food", "diet", "drink", "sugar", "salt", "खाना", "உணவு"]):
-        if not diet:
+    if any(k in normalized_question for k in ["eat", "food", "diet", "drink", "sugar", "salt", "खाना", "உணவு"]):
+        if not diet_rules:
             return _not_available(language_code)
         return {
-            "answer": "Your documented food instructions are: " + " ".join(diet),
-            "grounded_sources": diet,
+            "answer": "Your documented food instructions are: " + " ".join(diet_rules),
+            "grounded_sources": diet_rules,
             "language_code": language_code,
             "found_in_source": True,
         }
 
-    # 6. Activity / exercise / lifting / bath / driving
-    if any(k in q for k in ["activity", "walk", "exercise", "lift", "drive", "bath", "rest", "work"]):
-        if not activity:
+    if any(k in normalized_question for k in ["activity", "walk", "exercise", "lift", "drive", "bath", "rest", "work"]):
+        if not activity_rules:
             return _not_available(language_code)
         return {
-            "answer": "Your documented activity instructions are: " + " ".join(activity),
-            "grounded_sources": activity,
+            "answer": "Your documented activity instructions are: " + " ".join(activity_rules),
+            "grounded_sources": activity_rules,
             "language_code": language_code,
             "found_in_source": True,
         }
 
-    # 7. Allergies
-    if "allerg" in q:
+    if "allerg" in normalized_question:
         if not allergies:
             return _not_available(language_code)
         return {
@@ -153,13 +145,12 @@ def answer_patient_question(question: str, care_plan_data: Dict[str, Any], langu
             "found_in_source": True,
         }
 
-    # 8. Direct keyword search across specific medicine names
-    for m in meds:
-        tokens = [t.lower() for t in re.findall(r"[A-Za-z]{4,}", m["name"])]
-        if any(t in q for t in tokens if t not in {"tablet", "capsule", "syrup", "injection"}):
+    for med in medications:
+        tokens = [t.lower() for t in re.findall(r"[A-Za-z]{4,}", med["name"])]
+        if any(t in normalized_question for t in tokens if t not in {"tablet", "capsule", "syrup", "injection"}):
             return {
-                "answer": f"From your discharge summary: {m['simple_explanation']}",
-                "grounded_sources": [m.get("original_line", m["name"])],
+                "answer": f"From your discharge summary: {med['simple_explanation']}",
+                "grounded_sources": [med.get("original_line", med["name"])],
                 "language_code": language_code,
                 "found_in_source": True,
             }

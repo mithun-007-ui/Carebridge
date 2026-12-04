@@ -19,6 +19,39 @@ function coreDrugToken(name: string): string {
     .toLowerCase();
 }
 
+interface ResolvedMedStatus {
+  isUnresolved: boolean;
+  hasConflict: boolean;
+  isSosMissingLimit: boolean;
+  combinedReason: string;
+}
+
+function resolveMedicationStatus(
+  med: CarePlanBundle['medications'][number],
+  sideBySideMap: Map<string, CarePlanBundle['verification_reports'][number]['side_by_side'][number]>,
+  ambiguities: CarePlanBundle['extracted_info']['unresolved_ambiguities']
+): ResolvedMedStatus {
+  const sbs = sideBySideMap.get((med.original_line || '').trim().toLowerCase());
+  const medToken = coreDrugToken(med.name);
+  const matchingAmbigs = ambiguities.filter((amb) => medToken && medToken === coreDrugToken(amb.item_name));
+  const combinedReason = [med.confirmation_reason, sbs?.note, ...matchingAmbigs.map((amb) => amb.issue)]
+    .filter(Boolean)
+    .join(' ');
+  const isUnresolved = Boolean(
+    med.needs_confirmation ||
+      sbs?.preservation_status === 'NEEDS_CONFIRMATION' ||
+      sbs?.preservation_status === 'UNVERIFIED' ||
+      matchingAmbigs.length > 0
+  );
+
+  return {
+    isUnresolved,
+    hasConflict: /conflict/i.test(combinedReason),
+    isSosMissingLimit: /\b(sos|prn)\b|when needed|as needed/i.test(`${med.frequency} ${med.original_line}`) && isUnresolved,
+    combinedReason,
+  };
+}
+
 export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => {
   const { notify } = useCare();
   const [downloading, setDownloading] = useState(false);
@@ -145,37 +178,24 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
               <Pill className="w-5 h-5 text-tealcare-600" aria-hidden="true" /> Daily Medicines & Duration
             </h3>
 
-            {/* Mobile Cards (< md, hidden during print) */}
             <div className="md:hidden print:hidden space-y-3">
-              {medications.map((m) => {
-                const sbs = sideBySideMap.get((m.original_line || '').trim().toLowerCase());
-                const medToken = coreDrugToken(m.name);
-                const matchingAmbigs = ambigs.filter(
-                  (a) => medToken && medToken === coreDrugToken(a.item_name)
+              {medications.map((med) => {
+                const { isUnresolved, hasConflict, isSosMissingLimit, combinedReason } = resolveMedicationStatus(
+                  med,
+                  sideBySideMap,
+                  ambigs
                 );
-                const combinedReason = [m.confirmation_reason, sbs?.note, ...matchingAmbigs.map((a) => a.issue)]
-                  .filter(Boolean)
-                  .join(' ');
-                const isUnresolved = Boolean(
-                  m.needs_confirmation ||
-                    sbs?.preservation_status === 'NEEDS_CONFIRMATION' ||
-                    sbs?.preservation_status === 'UNVERIFIED' ||
-                    matchingAmbigs.length > 0
-                );
-                const hasConflict = /conflict/i.test(combinedReason);
-                const isSosMissingLimit =
-                  /\b(sos|prn)\b|when needed|as needed/i.test(`${m.frequency} ${m.original_line}`) && isUnresolved;
 
                 return (
                   <div
-                    key={m.id}
+                    key={med.id}
                     className={`rounded-xl border p-3.5 space-y-2 text-sm ${
                       isUnresolved ? 'border-amber-400 bg-amber-50/70' : 'border-slate-200 bg-white'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-extrabold text-navy-900">
-                        {m.name} <span className="text-tealcare-700">({m.dosage})</span>
+                        {med.name} <span className="text-tealcare-700">({med.dosage})</span>
                       </div>
                       {isUnresolved ? (
                         <span className="px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-extrabold">
@@ -188,7 +208,7 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
                       )}
                     </div>
                     <div>
-                      <strong>Schedule:</strong> {m.frequency}
+                      <strong>Schedule:</strong> {med.frequency}
                     </div>
                     {isSosMissingLimit && (
                       <div className="text-xs text-amber-900 font-bold">
@@ -196,25 +216,24 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
                       </div>
                     )}
                     <div>
-                      <strong>Food:</strong> {m.food_instruction}
+                      <strong>Food:</strong> {med.food_instruction}
                     </div>
                     <div>
                       <strong>Duration:</strong>{' '}
                       {hasConflict || isUnresolved ? (
-                        <span className="text-xs font-bold text-red-800">{combinedReason || m.duration}</span>
+                        <span className="text-xs font-bold text-red-800">{combinedReason || med.duration}</span>
                       ) : (
-                        m.duration
+                        med.duration
                       )}
                     </div>
-                    {m.original_line && (
-                      <div className="text-[11px] font-mono text-slate-600 break-words">Source: {m.original_line}</div>
+                    {med.original_line && (
+                      <div className="text-[11px] font-mono text-slate-600 break-words">Source: {med.original_line}</div>
                     )}
                   </div>
                 );
               })}
             </div>
 
-            {/* Desktop & Printable Table */}
             <div className="hidden md:block print:block overflow-x-auto border border-slate-300 rounded-xl">
               <table className="w-full text-left text-sm">
                 <thead className="bg-tealcare-600 text-white">
@@ -226,28 +245,15 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {medications.map((m) => {
-                    const sbs = sideBySideMap.get((m.original_line || '').trim().toLowerCase());
-                    const medToken = coreDrugToken(m.name);
-                    const matchingAmbigs = ambigs.filter(
-                      (a) => medToken && medToken === coreDrugToken(a.item_name)
+                  {medications.map((med) => {
+                    const { isUnresolved, hasConflict, isSosMissingLimit, combinedReason } = resolveMedicationStatus(
+                      med,
+                      sideBySideMap,
+                      ambigs
                     );
-                    const combinedReason = [m.confirmation_reason, sbs?.note, ...matchingAmbigs.map((a) => a.issue)]
-                      .filter(Boolean)
-                      .join(' ');
-                    const isUnresolved = Boolean(
-                      m.needs_confirmation ||
-                        sbs?.preservation_status === 'NEEDS_CONFIRMATION' ||
-                        sbs?.preservation_status === 'UNVERIFIED' ||
-                        matchingAmbigs.length > 0
-                    );
-                    const hasConflict = /conflict/i.test(combinedReason);
-                    const isSosMissingLimit =
-                      /\b(sos|prn)\b|when needed|as needed/i.test(`${m.frequency} ${m.original_line}`) &&
-                      isUnresolved;
 
                     return (
-                      <tr key={m.id} className={isUnresolved ? 'bg-amber-50/70' : ''}>
+                      <tr key={med.id} className={isUnresolved ? 'bg-amber-50/70' : ''}>
                         <td className="p-3 font-bold align-top">
                           {isUnresolved && (
                             <span className="inline-block mb-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[10px] font-extrabold">
@@ -255,28 +261,28 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
                             </span>
                           )}
                           <div>
-                            {m.name} <span className="text-tealcare-700">({m.dosage})</span>
+                            {med.name} <span className="text-tealcare-700">({med.dosage})</span>
                           </div>
-                          {m.original_line && (
+                          {med.original_line && (
                             <div className="text-[11px] font-mono font-normal text-slate-600 mt-1">
-                              Source: {m.original_line}
+                              Source: {med.original_line}
                             </div>
                           )}
                         </td>
                         <td className="p-3 font-medium align-top">
-                          {m.frequency}
+                          {med.frequency}
                           {isSosMissingLimit && (
                             <div className="text-xs text-amber-900 font-bold mt-1">
                               Maximum daily dose and repeat interval require healthcare professional confirmation.
                             </div>
                           )}
-                          {Object.keys(m.specific_clock_times || {}).length > 0 && (
+                          {Object.keys(med.specific_clock_times || {}).length > 0 && (
                             <div className="text-xs text-tealcare-700 font-bold mt-1">
-                              Time: {Object.values(m.specific_clock_times).join(', ')}
+                              Time: {Object.values(med.specific_clock_times).join(', ')}
                             </div>
                           )}
                         </td>
-                        <td className="p-3 align-top">{m.food_instruction}</td>
+                        <td className="p-3 align-top">{med.food_instruction}</td>
                         <td className="p-3 font-semibold align-top">
                           {hasConflict ? (
                             <div className="text-xs text-red-800 font-bold space-y-1">
@@ -284,14 +290,14 @@ export const FridgeSheetModal: React.FC<Props> = ({ bundle, open, onClose }) => 
                               <div>{combinedReason}</div>
                             </div>
                           ) : isUnresolved &&
-                            (m.duration.toLowerCase().includes('needs confirmation') ||
+                            (med.duration.toLowerCase().includes('needs confirmation') ||
                               /duration/i.test(combinedReason)) ? (
                             <div className="text-xs text-amber-900 font-bold">
                               Duration requires healthcare professional confirmation. {combinedReason}
                             </div>
                           ) : (
                             <div>
-                              {m.duration}
+                              {med.duration}
                               {!isUnresolved && (
                                 <div className="text-[11px] text-emeraldcare-700 font-extrabold">VERIFIED</div>
                               )}

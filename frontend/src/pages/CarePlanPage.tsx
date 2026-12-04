@@ -36,7 +36,6 @@ export const CarePlanPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header & Language Switcher */}
       <div className="rounded-3xl bg-skycare-50 border border-skycare-200 p-6 sm:p-8 shadow-soft space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
@@ -67,7 +66,6 @@ export const CarePlanPage: React.FC = () => {
           </button>
         </div>
 
-        {/* Language Pills */}
         <div className="bg-white rounded-2xl border border-skycare-200 p-4 space-y-2.5">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="flex items-center gap-2 text-sm font-extrabold text-navy-900">
@@ -103,7 +101,6 @@ export const CarePlanPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Plain Language Summary */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-2">
         <h2 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">
           <FileText className="w-5 h-5 text-tealcare-600" />
@@ -112,7 +109,6 @@ export const CarePlanPage: React.FC = () => {
         <p className="text-base sm:text-lg text-navy-800 leading-relaxed">{displaySummary}</p>
       </section>
 
-      {/* Medicines Explained */}
       <section className="space-y-3">
         <h2 className="text-2xl font-extrabold text-navy-900 flex items-center gap-2">
           <Pill className="w-6 h-6 text-tealcare-600" />
@@ -148,7 +144,6 @@ export const CarePlanPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Food & Activity */}
       <div className="grid md:grid-cols-2 gap-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-3">
           <h3 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">
@@ -172,7 +167,6 @@ export const CarePlanPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Appointments */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-3">
         <h3 className="text-xl font-extrabold text-navy-900 flex items-center gap-2">
           <Calendar className="w-5 h-5 text-tealcare-700" /> Follow-Up Visits
@@ -194,7 +188,6 @@ export const CarePlanPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Warning Signs */}
       <WarningBanner
         warnings={displayWarnings}
         hospitalName={patient.hospital_name}

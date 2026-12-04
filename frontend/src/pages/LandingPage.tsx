@@ -52,7 +52,6 @@ export const LandingPage: React.FC = () => {
 
   return (
     <div className="space-y-16 pb-10">
-      {/* Hero Section */}
       <section className="rounded-3xl bg-skycare-50 border border-skycare-200 p-5 sm:p-10 lg:p-12 shadow-soft">
         <div className="grid lg:grid-cols-12 gap-6 sm:gap-8 items-center">
           <motion.div
@@ -98,7 +97,6 @@ export const LandingPage: React.FC = () => {
             </div>
           </motion.div>
 
-          {/* Interactive Transformation Card */}
           <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-card space-y-4 min-w-0">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold uppercase tracking-wider text-tealcare-700">
@@ -149,7 +147,6 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Problem Explanation */}
       <section className="grid md:grid-cols-3 gap-6">
         <div className="rounded-2xl border border-slate-200 p-6 shadow-soft bg-white">
           <div className="w-11 h-11 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mb-4">
@@ -183,7 +180,6 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* How It Works */}
       <section className="space-y-6">
         <div className="text-center max-w-2xl mx-auto">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-navy-900">How CAREBRIDGE AI Works</h2>
@@ -223,7 +219,6 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Feature Showcase + Medical Accuracy + Multilingual */}
       <section className="grid lg:grid-cols-2 gap-6">
         <div className="rounded-2xl border-2 border-tealcare-600/30 bg-tealcare-50/50 p-7 space-y-4">
           <div className="flex items-center gap-2.5 text-tealcare-700 font-extrabold text-lg">
@@ -274,7 +269,6 @@ export const LandingPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Demo Quick Launcher */}
       <section className="rounded-2xl border border-slate-200 bg-white p-7 shadow-soft">
         <h2 className="text-2xl font-extrabold text-navy-900 mb-2">Try Synthetic Hospital Demos Immediately</h2>
         <p className="text-navy-700 mb-5">

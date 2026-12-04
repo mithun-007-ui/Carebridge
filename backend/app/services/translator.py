@@ -142,18 +142,16 @@ COMMON_INSTRUCTION_REPLACEMENTS = [
 ]
 
 
-def _translate_sentence_offline(text: str, lang: str) -> str:
-    if lang == "en" or lang not in PHRASE_DICT:
+def _translate_sentence_offline(text: str, language_code: str) -> str:
+    if language_code == "en" or language_code not in PHRASE_DICT:
         return text
-    vocab = PHRASE_DICT[lang]
+    vocab = PHRASE_DICT[language_code]
     result = text
     for eng, key in COMMON_INSTRUCTION_REPLACEMENTS:
-        if eng.lower() in result.lower() and key in vocab:
-            # Append regional equivalent cleanly while keeping exact numbers/medicine names intact
-            if vocab[key] not in result:
-                result = result.replace(eng, f"{vocab[key]} ({eng})")
-                if result == text:
-                    result = f"{result} — {vocab[key]}"
+        if eng.lower() in result.lower() and key in vocab and vocab[key] not in result:
+            result = result.replace(eng, f"{vocab[key]} ({eng})")
+            if result == text:
+                result = f"{result} — {vocab[key]}"
     return result
 
 
@@ -163,45 +161,44 @@ def _offline_translate_plan(english_plan: Dict[str, Any], language_code: str) ->
 
     vocab = PHRASE_DICT[language_code]
     translated_meds: List[Dict[str, Any]] = []
-    for m in english_plan.get("medications", []):
-        slot_labels = ", ".join(vocab.get(s.capitalize(), s.capitalize()) for s in m.get("slots", []))
-        food_tr = _translate_sentence_offline(m.get("food_instruction", ""), language_code)
-        conf_note = (
+    for med in english_plan.get("medications", []):
+        slot_labels = ", ".join(vocab.get(s.capitalize(), s.capitalize()) for s in med.get("slots", []))
+        food_translated = _translate_sentence_offline(med.get("food_instruction", ""), language_code)
+        confirm_note = (
             f" | {vocab['Needs confirmation from healthcare professional.']}"
-            if m.get("needs_confirmation")
+            if med.get("needs_confirmation")
             else ""
         )
         translated_meds.append(
             {
-                **m,
-                "food_instruction": food_tr,
+                **med,
+                "food_instruction": food_translated,
                 "simple_explanation": (
-                    f"{vocab['med_prefix']} {m['name']} ({m['dosage']}) — "
-                    f"{m['frequency']} [{slot_labels or m['frequency']}], "
-                    f"{m['duration']}. {food_tr}{conf_note}"
+                    f"{vocab['med_prefix']} {med['name']} ({med['dosage']}) — "
+                    f"{med['frequency']} [{slot_labels or med['frequency']}], "
+                    f"{med['duration']}. {food_translated}{confirm_note}"
                 ),
             }
         )
 
     translated_warnings = []
-    for w in english_plan.get("warning_signs", []):
-        action_tr = vocab.get(w["action_required"], w["action_required"])
+    for warning in english_plan.get("warning_signs", []):
+        translated_action = vocab.get(warning["action_required"], warning["action_required"])
         translated_warnings.append(
             {
-                **w,
-                "simple_instruction": f"{w['simple_instruction']} ({action_tr})",
-                "action_required": action_tr,
+                **warning,
+                "simple_instruction": f"{warning['simple_instruction']} ({translated_action})",
+                "action_required": translated_action,
             }
         )
 
-    translated_appts = []
-    for a in english_plan.get("appointments", []):
-        translated_appts.append(
-            {
-                **a,
-                "purpose": f"{vocab['visit_prefix']} {a.get('purpose') or a['department_or_doctor']} ({a['appointment_date']})",
-            }
-        )
+    translated_appts = [
+        {
+            **appt,
+            "purpose": f"{vocab['visit_prefix']} {appt.get('purpose') or appt['department_or_doctor']} ({appt['appointment_date']})",
+        }
+        for appt in english_plan.get("appointments", [])
+    ]
 
     return {
         "language_code": language_code,
@@ -221,42 +218,42 @@ def _normalize_translated_plan(
 ) -> Dict[str, Any]:
     lang_name = SUPPORTED_LANGUAGES[language_code]["name"]
     eng_meds = english_plan.get("medications", [])
-    tr_meds = parsed.get("medications") or []
+    parsed_meds = parsed.get("medications") or []
     merged_meds = []
-    for idx, em in enumerate(eng_meds):
-        tm = tr_meds[idx] if idx < len(tr_meds) and isinstance(tr_meds[idx], dict) else {}
+    for idx, eng_med in enumerate(eng_meds):
+        tr_med = parsed_meds[idx] if idx < len(parsed_meds) and isinstance(parsed_meds[idx], dict) else {}
         merged_meds.append(
             {
-                **em,
-                "dosage": tm.get("dosage") or em["dosage"],
-                "food_instruction": tm.get("food_instruction") or em["food_instruction"],
-                "simple_explanation": tm.get("simple_explanation") or em["simple_explanation"],
+                **eng_med,
+                "dosage": tr_med.get("dosage") or eng_med["dosage"],
+                "food_instruction": tr_med.get("food_instruction") or eng_med["food_instruction"],
+                "simple_explanation": tr_med.get("simple_explanation") or eng_med["simple_explanation"],
             }
         )
 
-    eng_warns = english_plan.get("warning_signs", [])
-    tr_warns = parsed.get("warning_signs") or []
-    merged_warns = []
-    for idx, ew in enumerate(eng_warns):
-        tw = tr_warns[idx] if idx < len(tr_warns) and isinstance(tr_warns[idx], dict) else {}
-        merged_warns.append(
+    eng_warnings = english_plan.get("warning_signs", [])
+    parsed_warnings = parsed.get("warning_signs") or []
+    merged_warnings = []
+    for idx, eng_warning in enumerate(eng_warnings):
+        tr_warning = parsed_warnings[idx] if idx < len(parsed_warnings) and isinstance(parsed_warnings[idx], dict) else {}
+        merged_warnings.append(
             {
-                **ew,
-                "title": tw.get("title") or ew["title"],
-                "simple_instruction": tw.get("simple_instruction") or ew["simple_instruction"],
-                "action_required": tw.get("action_required") or ew["action_required"],
+                **eng_warning,
+                "title": tr_warning.get("title") or eng_warning["title"],
+                "simple_instruction": tr_warning.get("simple_instruction") or eng_warning["simple_instruction"],
+                "action_required": tr_warning.get("action_required") or eng_warning["action_required"],
             }
         )
 
     eng_appts = english_plan.get("appointments", [])
-    tr_appts = parsed.get("appointments") or []
+    parsed_appts = parsed.get("appointments") or []
     merged_appts = []
-    for idx, ea in enumerate(eng_appts):
-        ta = tr_appts[idx] if idx < len(tr_appts) and isinstance(tr_appts[idx], dict) else {}
+    for idx, eng_appt in enumerate(eng_appts):
+        tr_appt = parsed_appts[idx] if idx < len(parsed_appts) and isinstance(parsed_appts[idx], dict) else {}
         merged_appts.append(
             {
-                **ea,
-                "purpose": ta.get("purpose") or ea.get("purpose"),
+                **eng_appt,
+                "purpose": tr_appt.get("purpose") or eng_appt.get("purpose"),
             }
         )
 
@@ -267,7 +264,7 @@ def _normalize_translated_plan(
         "medications": merged_meds,
         "dietary_instructions": parsed.get("dietary_instructions") or english_plan.get("dietary_instructions", []),
         "activity_restrictions": parsed.get("activity_restrictions") or english_plan.get("activity_restrictions", []),
-        "warning_signs": merged_warns,
+        "warning_signs": merged_warnings,
         "appointments": merged_appts,
         "translation_mode": mode,
     }

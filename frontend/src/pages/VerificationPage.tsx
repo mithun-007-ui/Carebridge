@@ -55,7 +55,6 @@ export const VerificationPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="rounded-3xl bg-skycare-50 border border-skycare-200 p-6 sm:p-8 shadow-soft">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-2">
@@ -97,13 +96,11 @@ export const VerificationPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Non-Clinical Guarantee Disclaimer */}
         <div className="mt-5 rounded-xl bg-white border border-slate-200 p-4 text-sm text-navy-800 font-medium">
           <strong>Safety Disclaimer:</strong> {englishReport?.disclaimer}
         </div>
       </div>
 
-      {/* Discrepancies / Ambiguities Gate */}
       {(extracted_info.unresolved_ambiguities.length > 0 || (englishReport?.discrepancies?.length || 0) > 0) && (
         <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-6 space-y-3">
           <div className="flex items-center gap-2 font-extrabold text-amber-950 text-lg">
@@ -122,7 +119,6 @@ export const VerificationPage: React.FC = () => {
         </div>
       )}
 
-      {/* 10-Criteria Fidelity Checklist */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-soft space-y-4">
         <h2 className="text-xl font-extrabold text-navy-900">10-Point Source Preservation Checks</h2>
         <div className="grid md:grid-cols-2 gap-3">
@@ -138,13 +134,11 @@ export const VerificationPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Side-by-Side Comparison */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-soft space-y-4">
         <h2 className="text-xl font-extrabold text-navy-900">
           Original Discharge Summary vs. Generated Patient Care Plan
         </h2>
 
-        {/* Mobile Card View (< md) */}
         <div className="md:hidden space-y-3">
           {englishReport?.side_by_side.map((row, i) => (
             <div key={i} className="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-white">
@@ -167,7 +161,6 @@ export const VerificationPage: React.FC = () => {
           ))}
         </div>
 
-        {/* Desktop/Tablet Table View (>= md) */}
         <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 border-b border-slate-200">
@@ -195,7 +188,6 @@ export const VerificationPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Translation Fidelity Reports if any */}
       {translationReports.length > 0 && (
         <section className="rounded-2xl border border-skycare-200 bg-skycare-50 p-6 space-y-4">
           <h2 className="text-xl font-extrabold text-navy-900">Multilingual Translation Fidelity Reports</h2>

@@ -81,7 +81,6 @@ export const UploadPage: React.FC = () => {
       )}
 
       <form onSubmit={handleProcess} className="grid lg:grid-cols-12 gap-6">
-        {/* Drag and Drop Area */}
         <div className="lg:col-span-6 space-y-4">
           <label
             onDragOver={(e) => {
@@ -123,7 +122,6 @@ export const UploadPage: React.FC = () => {
           </label>
         </div>
 
-        {/* Or Paste Text */}
         <div className="lg:col-span-6 flex flex-col justify-between bg-white border border-slate-200 rounded-3xl p-6 shadow-soft space-y-4">
           <div>
             <div className="flex items-center gap-2 font-extrabold text-navy-900 mb-2">
@@ -149,7 +147,6 @@ export const UploadPage: React.FC = () => {
         </div>
       </form>
 
-      {/* Synthetic Demo Samples */}
       <div className="rounded-3xl border border-skycare-200 bg-skycare-50 p-6 sm:p-7 space-y-4">
         <div className="flex items-center gap-2">
           <Sparkles className="w-5 h-5 text-tealcare-700" />
